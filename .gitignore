@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.env
+*.pem
+*.key
+/Engineering training · Track A handbook (data path).md
