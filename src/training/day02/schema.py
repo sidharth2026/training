@@ -49,7 +49,19 @@ CREATE TABLE bookings (
 """
 
 
+# Lab 2, part 7. A job is pending while done_at is null. Being claimed is not stored: the claim is
+# the row lock of the transaction that claimed it, so it ends, and cannot be forgotten, when that
+# transaction does.
+JOBS = """
+CREATE TABLE jobs (
+    job_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    payload text NOT NULL,
+    done_at timestamptz
+)
+"""
+
+
 def create_tables(conn: Conn) -> None:
     """Create the day 2 tables in the first schema on the connection's search_path."""
-    for statement in (SHOWS, TICKETS, USHERS, BTREE_GIST, BOOKINGS):
+    for statement in (SHOWS, TICKETS, USHERS, BTREE_GIST, BOOKINGS, JOBS):
         conn.execute(statement)
