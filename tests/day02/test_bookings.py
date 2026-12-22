@@ -31,14 +31,14 @@ def test_twenty_overlapping_requests_make_one_booking(
     caplog.set_level(logging.INFO, logger=transactions.__name__)
 
     def attempt(conn: Conn, n: int) -> bool:
-        start = TEN + timedelta(minutes=n)  # 10:00-11:00, 10:01-11:01, ...: every pair overlaps
+        start = TEN + timedelta(minutes=n)
         try:
             book_room(conn, ROOM, start, start + HOUR, f"guest-{n}")
         except RoomTaken:
             return False
         return True
 
-    results = release_together(dsn, 20, attempt)  # re-raises any other error
+    results = release_together(dsn, 20, attempt)
 
     retries = sum(1 for r in caplog.records if r.name == transactions.__name__)
     print(f"[retries] book_room: {retries} attempts hit a deadlock or serialization failure")
@@ -47,7 +47,7 @@ def test_twenty_overlapping_requests_make_one_booking(
 
 
 def test_back_to_back_slots_both_succeed_at_once(dsn: str) -> None:
-    slots = [(TEN, TEN + HOUR), (TEN + HOUR, TEN + 2 * HOUR)]  # 10:00-11:00 and 11:00-12:00
+    slots = [(TEN, TEN + HOUR), (TEN + HOUR, TEN + 2 * HOUR)]
 
     def attempt(conn: Conn, n: int) -> int:
         start, end = slots[n]
@@ -93,7 +93,6 @@ def test_overlap_with_ten_to_eleven(
             with pytest.raises(RoomTaken):
                 book_room(conn, ROOM, start, end, "second")
 
-        # The refusal rolled back cleanly: the same connection can still book.
         book_room(conn, ROOM, TEN + 5 * HOUR, TEN + 6 * HOUR, "third")
 
     assert count_bookings(dsn) == (3 if allowed else 2)
@@ -112,7 +111,7 @@ def test_impossible_slot_is_refused_before_the_database_is_asked(
     base_dsn: str, start: datetime, end: datetime
 ) -> None:
     conn = psycopg.connect(base_dsn)
-    conn.close()  # touching it now would raise OperationalError, so InvalidSlot proves it was not
+    conn.close()
 
     with pytest.raises(InvalidSlot):
         book_room(conn, ROOM, start, end, "guest")

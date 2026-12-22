@@ -14,7 +14,7 @@ from training.day02.moves import CannotMove, Move
 from training.day02.transactions import Conn
 
 ROUNDS = 100
-SOLD = 50  # on each show at the start, out of a capacity of 100
+SOLD = 50
 
 NAIVE = pytest.param(moves.move_seats_naive, id="naive")
 ORDERED = pytest.param(moves.move_seats, id="ordered")
@@ -22,16 +22,13 @@ ORDERED = pytest.param(moves.move_seats, id="ordered")
 
 @dataclass(frozen=True)
 class Rounds:
-    """What the movers did, and what the two shows were left with."""
-
-    moved: int  # moves that committed, both ways together
-    deadlocks: int  # moves that ended in 40P01
+    moved: int
+    deadlocks: int
     sold: tuple[int, int]
 
 
 @pytest.fixture
 def shows(dsn: str) -> tuple[int, int]:
-    """Two shows of capacity 100 with SOLD seats sold on each, lower show_id first."""
     with psycopg.connect(dsn) as conn:
         rows = conn.execute(
             "INSERT INTO shows (title, capacity, sold)"
@@ -52,11 +49,6 @@ def sold(dsn: str, shows: tuple[int, int]) -> tuple[int, int]:
 
 
 def opposite_moves(dsn: str, shows: tuple[int, int], move: Move, rounds: int) -> Rounds:
-    """Two movers, one seat at a time, one each way, released together every round.
-
-    Both stop after the round in which either one hits a deadlock. Each deadlock costs a
-    second, which is how long PostgreSQL waits before it looks for one.
-    """
     every_round = threading.Barrier(2, timeout=30)
     deadlocked = threading.Event()
 
@@ -66,7 +58,7 @@ def opposite_moves(dsn: str, shows: tuple[int, int], move: Move, rounds: int) ->
         try:
             for _ in range(rounds):
                 every_round.wait()
-                if deadlocked.is_set():  # set during the last round, before this wait
+                if deadlocked.is_set():
                     break
                 try:
                     move(conn, source, target, 1)
@@ -76,7 +68,7 @@ def opposite_moves(dsn: str, shows: tuple[int, int], move: Move, rounds: int) ->
                 else:
                     moved += 1
         except BaseException:
-            every_round.abort()  # the other mover fails at once instead of waiting 30 s
+            every_round.abort()
             raise
         return moved, deadlocks
 
@@ -95,7 +87,6 @@ def test_opposite_moves_never_deadlock(
 
     outcome = opposite_moves(dsn, shows, moves.move_seats, ROUNDS)
 
-    # move_seats retries a deadlock, which would hide it from the count below. Its log does not.
     retries = [r.getMessage() for r in caplog.records if r.name == transactions.__name__]
     assert retries == []
     assert outcome == Rounds(moved=2 * ROUNDS, deadlocks=0, sold=(SOLD, SOLD))
@@ -103,16 +94,10 @@ def test_opposite_moves_never_deadlock(
 
 @pytest.mark.demonstration
 def test_naive_opposite_moves_deadlock(dsn: str, shows: tuple[int, int]) -> None:
-    """Demonstrates reading 2.7: two moves that lock the same two rows in opposite orders.
-
-    Each mover locks its source show, then waits for its target, which the other holds. This
-    test passes because move_seats_naive is wrong. If it ever fails, the race was not
-    reproduced; it does not mean the deadlock is gone.
-    """
     outcome = opposite_moves(dsn, shows, moves.move_seats_naive, ROUNDS)
 
-    assert outcome.deadlocks == 1  # PostgreSQL aborted one of the two
-    assert sum(outcome.sold) == 2 * SOLD  # and rolled back its whole move: no seat lost
+    assert outcome.deadlocks == 1
+    assert sum(outcome.sold) == 2 * SOLD
 
 
 @pytest.mark.parametrize("move", [NAIVE, ORDERED])

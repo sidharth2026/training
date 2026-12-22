@@ -7,17 +7,11 @@ Part 3: SELECT can block. FOR UPDATE turns a read into something that takes a lo
 
 Part 4: Terminal 1 sees 0 even after terminal 2 change is committed. Under REPEATABLE READ, A reads a frozen snapshot. That snapshot is taken at the transaction's first statement, not at BEGIN. Error comes when terminal 1 writes, not when it reads. It doesn't let terminal 1 overwrite a change it couldn't see. So it errors out rather than having a silent error like in part 1.
 
-Part 5: READABLE READ stopped Part 4 but lets this through. Both commit cleanly, and nobody is left on duty. Nothing conflicted at the row level: each transaction updated a different row. The broken rule ("at least one on duty") lives across rows, and snapshot isolation only notices two writes to the same row. SERIALIZABLE catches it even though no row was touched twice. It tracks what each transaction read, not just what it wrote. Depending on timing, the error can appear at Bs UPDATE or at its COMMIT. 
+Part 5: REPEATABLE READ stopped Part 4 but lets this through. Both commit cleanly, and nobody is left on duty. Nothing conflicted at the row level: each transaction updated a different row. The broken rule ("at least one on duty") lives across rows, and snapshot isolation only notices two writes to the same row. SERIALIZABLE catches it even though no row was touched twice. It tracks what each transaction read, not just what it wrote. Depending on timing, the error can appear at Bs UPDATE or at its COMMIT. 
 
 Part 6: SET sold = sold changes nothing but still locks the row. Any UPDATE takes the lock, even one that writes the same value back. There's a pause of a second because of deadlock_timeout. The database settles it by aborting one trnx entirely, not just the statement that was waiting. The other one carries on as if nothing happened.
 
 Part 7: Terminal 2 doesn't wait. It skips the rows terminal 1 has locked, as if they weren't there, and get jobs 3 and 4. The LIMIT 2 counts only the rows left after skipping. Your answer now depends on who else is running at that moment. That's exactly what a work queue needs, and exactly wrong for anything like a count or a balance.
-
-## Learned
-
-## Surprised
-
-## Still unclear
 
 ## A2.1 · Serialization failures per version
 

@@ -22,8 +22,6 @@ FIXES = [
 
 @dataclass(frozen=True)
 class Outcome:
-    """What a rush for the door left behind."""
-
     left: int
     refused: int
     on_duty: int
@@ -31,7 +29,6 @@ class Outcome:
 
 @pytest.fixture
 def show_id(dsn: str) -> int:
-    """A show with USHERS ushers, usher-0 to usher-9, all on duty."""
     with psycopg.connect(dsn) as conn:
         row = conn.execute(
             "INSERT INTO shows (title, capacity) VALUES ('Late show', 100) RETURNING show_id"
@@ -46,8 +43,6 @@ def show_id(dsn: str) -> int:
 
 
 def everyone_leaves(dsn: str, show_id: int, go_off_duty: GoOffDuty) -> Outcome:
-    """Every usher of the show asks to go off duty at the same instant."""
-
     def attempt(conn: Conn, n: int) -> bool:
         try:
             go_off_duty(conn, f"usher-{n}")
@@ -55,7 +50,7 @@ def everyone_leaves(dsn: str, show_id: int, go_off_duty: GoOffDuty) -> Outcome:
             return False
         return True
 
-    results = release_together(dsn, USHERS, attempt)  # re-raises any other error
+    results = release_together(dsn, USHERS, attempt)
 
     with psycopg.connect(dsn) as conn:
         row = conn.execute(
@@ -80,16 +75,9 @@ def test_everyone_leaves_at_once_and_one_stays(
 
 @pytest.mark.demonstration
 def test_repeatable_read_lets_everyone_leave(dsn: str, show_id: int) -> None:
-    """Demonstrates write skew (reading 2.8): REPEATABLE READ does not protect the rule.
-
-    Every usher counts ten on duty in a snapshot nobody else's update can change, and each
-    writes only their own row, so there is nothing for the database to refuse. This test passes
-    because go_off_duty_repeatable_read is wrong. If it ever fails, the race was not reproduced;
-    it does not mean the defect is gone.
-    """
     outcome = everyone_leaves(dsn, show_id, ushers.go_off_duty_repeatable_read)
 
-    assert outcome == Outcome(left=USHERS, refused=0, on_duty=0)  # nobody left on duty
+    assert outcome == Outcome(left=USHERS, refused=0, on_duty=0)
 
 
 @pytest.mark.parametrize("go_off_duty", [DEFECT, *FIXES])
@@ -103,7 +91,7 @@ def test_last_usher_is_refused_and_stays_on_duty(
         with pytest.raises(LastUsher):
             go_off_duty(conn, f"usher-{USHERS - 1}")
 
-        go_off_duty(conn, "usher-0")  # already off duty: allowed, and changes nothing
+        go_off_duty(conn, "usher-0")
 
         row = conn.execute("SELECT array_agg(usher) FROM ushers WHERE on_duty").fetchone()
     assert row == ([f"usher-{USHERS - 1}"],)

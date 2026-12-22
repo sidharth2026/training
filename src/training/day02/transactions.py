@@ -24,15 +24,7 @@ _SET_ISOLATION: Final[dict[Isolation, str]] = {
 def run_with_retry[T](
     conn: Conn, work: Callable[[Conn], T], *, isolation: Isolation, attempts: int = 8
 ) -> T:
-    """Run `work` in one transaction at `isolation`; retry it whole on 40001 and 40P01.
-
-    Both codes mean "this could not be done safely alongside the others; run it again"
-    (reading 2.10). `work` is called again from the top on every attempt, so it must not keep
-    anything it read in a failed attempt. Each retry is logged at INFO on this module's logger.
-    """
     if conn.info.transaction_status != pq.TransactionStatus.IDLE:
-        # SET TRANSACTION must be the first statement of a transaction, and a retry must be able
-        # to roll back everything. Inside a transaction the caller opened, neither holds.
         raise RuntimeError("run_with_retry needs a connection with no transaction open")
     for attempt in range(attempts):
         try:
@@ -50,5 +42,4 @@ def run_with_retry[T](
 
 
 def run_serializable[T](conn: Conn, work: Callable[[Conn], T], *, attempts: int = 8) -> T:
-    """Run `work` in a SERIALIZABLE transaction and retry when the database asks for it."""
     return run_with_retry(conn, work, isolation="SERIALIZABLE", attempts=attempts)
