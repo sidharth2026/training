@@ -41,20 +41,21 @@ def hash_request(request: Mapping[str, Any]) -> bytes:
 
 
 def claim_key(conn: Conn, client_id: str, key: str, request_hash: bytes) -> Claim:
-    inserted = conn.execute(
-        "INSERT INTO idempotency_keys (client_id, key, request_hash) VALUES (%s, %s, %s)"
-        " ON CONFLICT (client_id, key) DO NOTHING RETURNING key",
-        (client_id, key, request_hash),
-    ).fetchone()
-    if inserted is not None:
-        return Fresh()
-    row = conn.execute(
-        "SELECT request_hash, response_code, response_body FROM idempotency_keys"
-        " WHERE client_id = %s AND key = %s",
-        (client_id, key),
-    ).fetchone()
-    if row is None:
-        raise RuntimeError("idempotency key vanished between insert and select")
+    while True:
+        inserted = conn.execute(
+            "INSERT INTO idempotency_keys (client_id, key, request_hash) VALUES (%s, %s, %s)"
+            " ON CONFLICT (client_id, key) DO NOTHING RETURNING key",
+            (client_id, key, request_hash),
+        ).fetchone()
+        if inserted is not None:
+            return Fresh()
+        row = conn.execute(
+            "SELECT request_hash, response_code, response_body FROM idempotency_keys"
+            " WHERE client_id = %s AND key = %s",
+            (client_id, key),
+        ).fetchone()
+        if row is not None:
+            break
     stored_hash, status_code, body = row
     if stored_hash != request_hash:
         return Mismatch()

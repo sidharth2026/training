@@ -298,3 +298,63 @@ Limits:
   real system moves them to a dead-letter queue.
 - Events can be published in a different order from the one the orders were paid in.
 - Nothing runs the relay or the consumer on a schedule, and old rows are never deleted.
+
+## A3.7 · The life of a key
+
+`expire_keys` in `src/training/day03/expiry.py`. Tests in `tests/day03/test_expiry.py`: 15 tests, 29
+cases. One run by hand: `uv run python -m training.day03.expiry --older-than-days 30`.
+
+**Acceptance:** `test_a_request_repeated_after_its_key_expires_is_treated_as_new`. After the key is
+deleted, the same request places a second order.
+
+### The minimum safe age
+
+A key must live at least as long as its request can still arrive again, counted from the first
+time it arrived:
+
+> the client's whole retry window (its deadline, or attempts x timeout plus the waits)
+> + the longest time a request can be kept and sent later (an app that was offline, a queue, a form
+> left open in a tab)
+> + a margin for delays on the way and clocks that disagree
+
+Example: a client retries for 24 hours, and its app keeps unsent orders for 7 days. The minimum is 8
+days, so I would set 14. If a client never stops retrying, no age is safe.
+
+### Why this is dangerous for payments
+
+Deleting a key makes the server forget that it already did the work. For a payment that means money.
+Tried by hand, on a paid order whose key was deleted:
+
+| What else protects the order | The same request again |
+| --- | --- |
+| The unique `payment_key` on `orders` | 500, no second order |
+| Nothing (constraint removed) | 201: a second paid order on the first charge. Two books, one payment |
+| Nothing, and the provider has forgotten the key too | By reasoning, not tried: a second charge |
+
+The provider forgets keys after an age of its own, so its memory is no protection either. The job
+therefore never deletes the key of a payment, whatever its age or outcome. For this shop, where
+every order is paid for, it deletes nothing. That is the right answer for money: keep the key as
+long as the record.
+
+What came up on the way:
+
+- **My first rule let a payment's key go once its order was deleted.** The agent writing the tests
+  tried it: the same request then gave a second paid order on the first charge, because the unique
+  `payment_key` had gone with the order. Such keys are now kept too.
+- **A repeat could get a 500** if its key was deleted between the claim and the read of the answer.
+  `claim_key` now claims again.
+
+Attacks:
+
+| Attack | Result |
+| --- | --- |
+| 20 clients repeating one request for 6 s while 3 jobs delete its key as soon as they can | 580 replies, all 201. 70 deletions, 71 orders, every one of them answered |
+| 200,000 payment keys and 5,000 others, in batches of 100 | The 5,000 deleted in 0.9 s, the payment keys untouched |
+
+11 broken versions of the code were run against the tests, and all 11 failed.
+
+Limits:
+
+- Nothing runs the job on a schedule, and the keys of payments pile up with the orders.
+- The inbox of A3.6 has the same question: a row deleted too early lets an old event reserve stock
+  again.

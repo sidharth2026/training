@@ -1,4 +1,4 @@
-"""A3.2 to A3.6 · The tables behind the bookshop."""
+"""A3.2 to A3.7 · The tables behind the bookshop."""
 
 from training.day02.transactions import Conn
 
@@ -35,6 +35,8 @@ CREATE TABLE idempotency_keys (
     PRIMARY KEY (client_id, key)
 )
 """
+
+KEYS_BY_AGE = "CREATE INDEX keys_by_age ON idempotency_keys (created_at)"
 
 PAYMENT_RECONCILIATIONS = """
 CREATE TABLE payment_reconciliations (
@@ -109,6 +111,7 @@ def create_tables(conn: Conn) -> None:
     for statement in (
         ORDERS,
         IDEMPOTENCY_KEYS,
+        KEYS_BY_AGE,
         PAYMENT_RECONCILIATIONS,
         OUTBOX,
         ONE_EVENT_PER_ORDER,
