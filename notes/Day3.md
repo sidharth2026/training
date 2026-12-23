@@ -203,3 +203,48 @@ Limits:
 - PayStub forgets its charges when it restarts, so after a restart a 404 can be wrong. A real
   provider keeps them.
 - Nothing runs the reconciler on a schedule.
+
+## A3.5 · Editing without overwriting
+
+`GET` and `PATCH /orders/{id}` in `src/training/day03/edits.py`, built from
+`briefs/edit_the_order.md`. Tests in `tests/day03/test_edits.py`: 18 tests, 44 cases. `GET` is not
+in the exercise, but without it a client cannot learn the version it has to send.
+
+| Acceptance | Test that shows it |
+| --- | --- |
+| A stale version is 412 | `test_a_stale_version_is_412_and_changes_nothing` |
+| A missing header is 428 | `test_a_missing_if_match_is_428_and_changes_nothing` |
+| Two patches at once: one success, one 412 | `test_patches_at_once_from_one_version_give_one_success` |
+| The version goes up by exactly one | `test_the_version_goes_up_by_one_per_change` |
+
+**The line that does it:** `UPDATE orders SET address = ..., version = version + 1 WHERE order_id = ...
+AND version = ...`. The check and the write are one statement. Of two at once, the second waits for
+the first's row lock, looks at the row again, finds another version and updates nothing.
+
+Choices:
+
+- **A payment moves the version too.** `GET` shows the status, so two different copies of an order
+  must not share an `ETag`. An edit saved after the payment settles gets 412.
+- **The 412 does not give the new version.** A client could resend with it without looking.
+- **Another client's order gives the same 404 as no order,** byte for byte.
+- **`If-Match: *` is refused.** It means "any version" and would switch the check off.
+
+What came up on the way: **when PostgreSQL refuses a row, its error can quote the whole row.** The
+reconciler logged such errors in full, so an address could have ended up in the log. It now logs the
+kind of error and its first line. The agent writing the tests pointed this out.
+
+Attacks with two real servers on one database:
+
+| Attack | Result |
+| --- | --- |
+| 200 pairs of edits at the same moment, one to each server | Every pair gave one 200 and one 412. The version went up by 200 |
+| Address changed while the payment was running | Kept. The version went up once for the edit and once for the payment |
+
+13 broken versions of the code were run against the tests, and all 13 failed.
+
+Limits:
+
+- After a lost reply, a client that finds somebody else's address cannot tell whether its own change
+  was refused or overwritten later.
+- PostgreSQL's own server log, and the web server's log of an unexpected 500, can still quote a row.
+- Order ids come from one sequence, so the gaps show how many orders other clients place.

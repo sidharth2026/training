@@ -19,6 +19,7 @@ from training.day03.api import (
     bookshop_api,
     claim_order,
 )
+from training.day03.edits import add_order_routes
 from training.day03.idempotency import Replay, store_answer, stored_answer
 from training.day03.payments import NotPaid, Outcome, Paid, Payments, Unknown, payment_key
 
@@ -63,7 +64,7 @@ def settle_order(
         case Unknown():
             status_code, status = 202, "payment_unknown"
     updated = conn.execute(
-        "UPDATE orders SET status = %s, charge_id = %s"
+        "UPDATE orders SET status = %s, charge_id = %s, version = version + 1"
         " WHERE order_id = %s AND status = %s RETURNING order_id",
         (status, charge_id, order_id, was),
     ).fetchone()
@@ -108,6 +109,7 @@ def create_app(
 ) -> FastAPI:
     payments = Payments(paystub, clock=clock, sleep=sleep)
     app = bookshop_api(clients)
+    add_order_routes(app, dsn)
 
     @app.post("/orders", status_code=201)
     def post_orders(client_id: ClientId, key: IdempotencyKey, order: NewOrder) -> JSONResponse:

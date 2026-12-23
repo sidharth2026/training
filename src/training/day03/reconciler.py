@@ -97,8 +97,8 @@ def take_over_abandoned(conn: Conn, abandoned_after_s: float) -> None:
                     client_id, key = split_payment_key(row[0])
                     reason = Unknown("the shop never recorded an outcome")
                     record_outcome(conn, client_id, key, order_id, reason)
-        except psycopg.Error:
-            log.exception("could not take over order %d", order_id)
+        except psycopg.Error as error:
+            log.error("could not take over order %d: %s", order_id, _without_row(error))
 
 
 def claim_orders(conn: Conn, claim_id: uuid.UUID, lease_s: float, limit: int) -> list[int]:
@@ -171,10 +171,14 @@ def record_check(conn: Conn, check: Check, outcome: Outcome, evidence: str) -> O
                 )
                 if answer is None:
                     raise RuntimeError(f"order {check.order_id} is not payment_unknown")
-    except psycopg.Error:
-        log.exception("could not record what PayStub said about order %d", check.order_id)
+    except psycopg.Error as error:
+        log.error("could not record order %d: %s", check.order_id, _without_row(error))
         return Unknown("not recorded")
     return outcome
+
+
+def _without_row(error: psycopg.Error) -> str:
+    return f"{type(error).__name__}: {error.diag.message_primary}"
 
 
 def main() -> None:

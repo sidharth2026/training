@@ -1,4 +1,4 @@
-"""A3.2 to A3.4 · The tables behind the order endpoints and the reconciler."""
+"""A3.2 to A3.5 · The tables behind the order endpoints and the reconciler."""
 
 from training.day02.transactions import Conn
 
@@ -15,6 +15,8 @@ CREATE TABLE orders (
     amount_minor bigint CHECK (amount_minor > 0),
     payment_key  text UNIQUE,
     charge_id    text,
+    address      text,
+    version      integer NOT NULL DEFAULT 1,
     CONSTRAINT paid_means_charged CHECK ((status = 'paid') = (charge_id IS NOT NULL)),
     CONSTRAINT payment_has_key_and_amount CHECK (
         status = 'placed' OR (payment_key IS NOT NULL AND amount_minor IS NOT NULL)
