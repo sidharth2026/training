@@ -1,4 +1,4 @@
-"""A3.2 to A3.5 · The tables behind the order endpoints and the reconciler."""
+"""A3.2 to A3.6 · The tables behind the bookshop."""
 
 from training.day02.transactions import Conn
 
@@ -51,7 +51,71 @@ CREATE TABLE payment_reconciliations (
 )
 """
 
+OUTBOX = """
+CREATE TABLE outbox (
+    position     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_id     uuid        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    type         text        NOT NULL,
+    payload      jsonb       NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    published_at timestamptz
+)
+"""
+
+ONE_EVENT_PER_ORDER = """
+CREATE UNIQUE INDEX one_event_per_order ON outbox ((payload ->> 'order_id'))
+    WHERE type = 'order_placed'
+"""
+
+UNSENT_EVENTS = "CREATE INDEX unsent_events ON outbox (position) WHERE published_at IS NULL"
+
+BROKER_MESSAGES = """
+CREATE TABLE broker_messages (
+    message_id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_id        uuid        NOT NULL,
+    type            text        NOT NULL,
+    payload         jsonb       NOT NULL,
+    published_at    timestamptz NOT NULL DEFAULT now(),
+    acknowledged_at timestamptz
+)
+"""
+
+INBOX = """
+CREATE TABLE inbox (
+    event_id     uuid PRIMARY KEY,
+    processed_at timestamptz NOT NULL DEFAULT now()
+)
+"""
+
+STOCK = """
+CREATE TABLE stock (
+    book_id  text PRIMARY KEY,
+    on_hand  integer NOT NULL CHECK (on_hand >= 0),
+    reserved integer NOT NULL DEFAULT 0 CHECK (reserved BETWEEN 0 AND on_hand)
+)
+"""
+
+STOCK_RESERVATIONS = """
+CREATE TABLE stock_reservations (
+    order_id bigint PRIMARY KEY,
+    book_id  text    NOT NULL,
+    quantity integer NOT NULL CHECK (quantity > 0),
+    status   text    NOT NULL CHECK (status IN ('reserved', 'short'))
+)
+"""
+
 
 def create_tables(conn: Conn) -> None:
-    for statement in (ORDERS, IDEMPOTENCY_KEYS, PAYMENT_RECONCILIATIONS):
+    for statement in (
+        ORDERS,
+        IDEMPOTENCY_KEYS,
+        PAYMENT_RECONCILIATIONS,
+        OUTBOX,
+        ONE_EVENT_PER_ORDER,
+        UNSENT_EVENTS,
+        BROKER_MESSAGES,
+        INBOX,
+        STOCK,
+        STOCK_RESERVATIONS,
+    ):
         conn.execute(statement)

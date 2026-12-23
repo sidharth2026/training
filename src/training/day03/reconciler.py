@@ -10,6 +10,8 @@ import psycopg
 
 from training.day02.transactions import Conn
 from training.day03.checkout import record_outcome, settle_order
+from training.day03.config import bookshop_dsn, paystub_client
+from training.day03.errors import without_data
 from training.day03.payments import (
     NotPaid,
     Outcome,
@@ -23,7 +25,6 @@ from training.day03.payments import (
     require_timeouts,
     split_payment_key,
 )
-from training.day03.shop import bookshop_dsn, paystub_client
 
 log = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ def take_over_abandoned(conn: Conn, abandoned_after_s: float) -> None:
                     reason = Unknown("the shop never recorded an outcome")
                     record_outcome(conn, client_id, key, order_id, reason)
         except psycopg.Error as error:
-            log.error("could not take over order %d: %s", order_id, _without_row(error))
+            log.error("could not take over order %d: %s", order_id, without_data(error))
 
 
 def claim_orders(conn: Conn, claim_id: uuid.UUID, lease_s: float, limit: int) -> list[int]:
@@ -172,13 +173,9 @@ def record_check(conn: Conn, check: Check, outcome: Outcome, evidence: str) -> O
                 if answer is None:
                     raise RuntimeError(f"order {check.order_id} is not payment_unknown")
     except psycopg.Error as error:
-        log.error("could not record order %d: %s", check.order_id, _without_row(error))
+        log.error("could not record order %d: %s", check.order_id, without_data(error))
         return Unknown("not recorded")
     return outcome
-
-
-def _without_row(error: psycopg.Error) -> str:
-    return f"{type(error).__name__}: {error.diag.message_primary}"
 
 
 def main() -> None:

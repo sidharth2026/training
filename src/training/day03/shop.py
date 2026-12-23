@@ -1,27 +1,16 @@
 """A3.3 · Start the bookshop by hand: uv run python -m training.day03.shop [--reset]"""
 
 import argparse
-import os
 
-import httpx
 import psycopg
 import uvicorn
-from psycopg.conninfo import make_conninfo
 
 from training.day03.checkout import create_app
+from training.day03.config import bookshop_dsn, paystub_client
 from training.day03.schema import create_tables
 
 CLIENTS = {"test-token": "demo"}
 PRICES = {"sicp-2e": 149_900, "taocp-1": 499_900}
-
-
-def bookshop_dsn() -> str:
-    return make_conninfo(os.environ["TRAINING_DSN"], options="-c search_path=bookshop")
-
-
-def paystub_client() -> httpx.Client:
-    url = os.environ.get("PAYSTUB_URL", "http://127.0.0.1:8100")
-    return httpx.Client(base_url=url, timeout=httpx.Timeout(2.0, connect=0.5))
 
 
 def prepare_database(dsn: str, *, reset: bool) -> None:
@@ -29,8 +18,15 @@ def prepare_database(dsn: str, *, reset: bool) -> None:
         if reset:
             conn.execute("DROP SCHEMA IF EXISTS bookshop CASCADE")
         conn.execute("CREATE SCHEMA IF NOT EXISTS bookshop")
-        if conn.execute("SELECT to_regclass('bookshop.orders')").fetchone() == (None,):
+        row = conn.execute(
+            "SELECT to_regclass('bookshop.orders'), to_regclass('bookshop.outbox')"
+        ).fetchone()
+        if row == (None, None):
             create_tables(conn)
+            for book_id in PRICES:
+                conn.execute("INSERT INTO stock (book_id, on_hand) VALUES (%s, 10)", (book_id,))
+        elif row is None or None in row:
+            raise SystemExit("the bookshop's tables are from an older version: use --reset")
 
 
 def main() -> None:

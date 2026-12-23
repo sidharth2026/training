@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from training.day02.transactions import Conn
 from training.day03.api import ClientId, IdempotencyKey, NewOrder, bookshop_api, claim_order
 from training.day03.idempotency import Replay, store_answer
+from training.day03.outbox import add_order_placed
 
 
 def place_order(conn: Conn, client_id: str, key: str, order: NewOrder) -> Replay:
@@ -21,6 +22,7 @@ def place_order(conn: Conn, client_id: str, key: str, order: NewOrder) -> Replay
             (client_id, order.book_id, order.quantity),
         ).fetchone()
         assert row is not None
+        add_order_placed(conn, row[0], order.book_id, order.quantity)
         body = {"order_id": row[0], "status": "placed"}
         return store_answer(conn, client_id, key, 201, body)
 

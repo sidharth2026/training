@@ -248,3 +248,53 @@ Limits:
   was refused or overwritten later.
 - PostgreSQL's own server log, and the web server's log of an unexpected 500, can still quote a row.
 - Order ids come from one sequence, so the gaps show how many orders other clients place.
+
+## A3.6 · An outbox
+
+Built from `briefs/outbox.md`. The event is saved with the order (`outbox.py`), a relay publishes it
+to a broker played by a table (`broker.py`), and the warehouse reserves stock (`warehouse.py`). Tests
+in `tests/day03/test_outbox.py`: 20 tests, 35 cases. One run of each by hand:
+`uv run python -m training.day03.outbox`, then `uv run python -m training.day03.warehouse`.
+
+**Acceptance:** `test_a_crash_between_publishing_and_marking_reserves_stock_once`. A real relay
+process dies after the broker has the message and before the event is marked sent. The next relay
+publishes it again: two messages, one reservation.
+
+| If this dies | What is left | Why nothing is lost or doubled |
+| --- | --- | --- |
+| The shop, while saving the order | Neither order nor event | One transaction |
+| The relay, before publishing | An unsent event | The next run publishes it |
+| The relay, after publishing | A published event, still unsent in the outbox | It is published again, and the inbox stops the repeat |
+| The consumer, before its commit | An unacknowledged message, nothing reserved | It is delivered again |
+| The consumer, after its commit | An unacknowledged message, stock reserved | It is delivered again, and the inbox stops the repeat |
+
+So delivery is at least once, and the effect is exactly once.
+
+Choices:
+
+- **The event is written when the order is paid,** by the shop or the reconciler, not when it is
+  first saved. The warehouse should not hold books for an order that is never paid.
+- **Not enough stock is recorded as `short`.** The customer has paid, so a person has to deal with
+  it: `SELECT * FROM stock_reservations WHERE status = 'short'`.
+- **The relay holds a transaction open while it publishes,** unlike A3.3 and A3.4. Its lock is on
+  one row that every other relay skips, and it goes away if the relay dies.
+
+What came up on the way (found by the agent writing the tests, from the brief alone):
+
+- **A relay that hangs, or whose machine disappears, could keep its lock for hours.** Its connection
+  now has `idle_in_transaction_session_timeout` at 30 s: PostgreSQL ends the session itself.
+- **Only the code prevented a second event for one order.** A unique index does now.
+
+Chaos run: 40 paid orders, 25 copies in stock, and relays and consumers that died at random moments
+(18 relays and 19 consumers did). 48 messages were published for the 40 events, one of them 4
+times. Result: 25 reserved, 15 short, every order dealt with once.
+
+15 broken versions of the code were run against the tests, and all 15 failed.
+
+Limits:
+
+- An event the broker always refuses stops every run of the relay, with an error.
+- A message that always fails stays in the queue. 100 of them would hide everything behind them. A
+  real system moves them to a dead-letter queue.
+- Events can be published in a different order from the one the orders were paid in.
+- Nothing runs the relay or the consumer on a schedule, and old rows are never deleted.

@@ -21,6 +21,7 @@ from training.day03.api import (
 )
 from training.day03.edits import add_order_routes
 from training.day03.idempotency import Replay, store_answer, stored_answer
+from training.day03.outbox import add_order_placed
 from training.day03.payments import NotPaid, Outcome, Paid, Payments, Unknown, payment_key
 
 log = logging.getLogger(__name__)
@@ -65,11 +66,14 @@ def settle_order(
             status_code, status = 202, "payment_unknown"
     updated = conn.execute(
         "UPDATE orders SET status = %s, charge_id = %s, version = version + 1"
-        " WHERE order_id = %s AND status = %s RETURNING order_id",
+        " WHERE order_id = %s AND status = %s RETURNING book_id, quantity",
         (status, charge_id, order_id, was),
     ).fetchone()
     if updated is None:
         return None
+    if isinstance(outcome, Paid):
+        book_id, quantity = updated
+        add_order_placed(conn, order_id, book_id, quantity)
     body = {"order_id": order_id, "status": status}
     return store_answer(conn, client_id, key, status_code, body)
 
