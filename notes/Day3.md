@@ -93,3 +93,57 @@ Limits:
 
 - If the database is down, the client gets a plain 500.
 - Keys are never deleted (A3.7).
+
+## A3.3 · Paying for the order
+
+`create_app` in `src/training/day03/checkout.py`, with the PayStub calls in `payments.py`, built
+from `briefs/pay_for_the_order.md`. Tests in `tests/day03/test_checkout.py`: 22 tests, 68 cases,
+about 20 s. A3.2's endpoint is kept in `orders.py`; the parts both use are in `api.py`.
+
+The three steps: (1) commit the key and a `payment_pending` order; (2) call PayStub with no
+database connection open; (3) commit the outcome, the answer and, if needed, a reconciliation row.
+
+| PayStub | Order | Charges | Answer |
+| --- | --- | --- | --- |
+| `ok` | `paid` | 1 | 201 |
+| `fail_before` | `payment_failed` | 0 | 402 |
+| `fail_after` | `paid` | 1 | 201 |
+| `slow` | `paid` | 1 | 201 |
+| stopped | `payment_unknown`, with a reconciliation row | not known | 202 |
+
+**When is it "not paid"?** Only when PayStub answered every attempt and has no charge under the
+key. After a timeout, a 502 or a 504, "404, no charge" is not proof: the charge may still be on its
+way. One doubtful attempt makes the whole order `payment_unknown`.
+
+**Who retries?** Only the payment step: at most 3 attempts, no wait planned to end after 5 s, the
+same key each time. The database code and httpx do not retry.
+
+**How do I know no transaction is open during a call?** `checkout.py` closes its connection before
+calling PayStub and opens another afterwards. The test looks in `pg_stat_activity` from inside
+PayStub, during every POST and GET, and finds no connection of the app's.
+
+What came up on the way:
+
+- **PayStub's key must include the client.** Keys are unique per client. With the bare key, a
+  second client's order would be marked paid with the first client's charge.
+- **Some keys break the lookup.** A key containing `/` or `%` asks for a different URL unless it is
+  encoded again. PayStub answers 404, and an order that was charged looks unpaid.
+- **The 5-second limit had no test at first.** The agent writing the tests reported it. `clock`
+  became a parameter, and the same agent added the test.
+
+Attacks with real processes:
+
+| Attack | Result |
+| --- | --- |
+| Shop killed (SIGKILL) mid-payment, restarted, same request sent | 409. The order is still `payment_pending`, and PayStub has the charge. A3.4 has to settle it |
+| PayStub killed mid-payment | 202, `payment_unknown` |
+| PayStub stopped | 202 after 0.2 s |
+| PayStub accepts the connection and never replies | 202 after 8.2 s, the longest a customer waits with 2 s timeouts |
+
+14 broken versions of the code were run against the tests, and all 14 failed.
+
+Limits:
+
+- An order whose shop died mid-payment stays `payment_pending`, with no reconciliation row. A3.4
+  has to look for those as well as for `payment_unknown`.
+- A repeat of an unknown order keeps getting 202 until A3.4 settles it.

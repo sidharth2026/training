@@ -1,14 +1,24 @@
-"""A3.2 · The tables behind POST /orders."""
+"""A3.2 and A3.3 · The tables behind POST /orders."""
 
 from training.day02.transactions import Conn
 
 ORDERS = """
 CREATE TABLE orders (
-    order_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    client_id text    NOT NULL,
-    book_id   text    NOT NULL,
-    quantity  integer NOT NULL CHECK (quantity > 0),
-    placed_at timestamptz NOT NULL DEFAULT now()
+    order_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    client_id    text    NOT NULL,
+    book_id      text    NOT NULL,
+    quantity     integer NOT NULL CHECK (quantity > 0),
+    placed_at    timestamptz NOT NULL DEFAULT now(),
+    status       text    NOT NULL DEFAULT 'placed' CHECK (
+        status IN ('placed', 'payment_pending', 'paid', 'payment_failed', 'payment_unknown')
+    ),
+    amount_minor bigint CHECK (amount_minor > 0),
+    payment_key  text UNIQUE,
+    charge_id    text,
+    CONSTRAINT paid_means_charged CHECK ((status = 'paid') = (charge_id IS NOT NULL)),
+    CONSTRAINT payment_has_key_and_amount CHECK (
+        status = 'placed' OR (payment_key IS NOT NULL AND amount_minor IS NOT NULL)
+    )
 )
 """
 
@@ -24,7 +34,15 @@ CREATE TABLE idempotency_keys (
 )
 """
 
+PAYMENT_RECONCILIATIONS = """
+CREATE TABLE payment_reconciliations (
+    order_id  bigint PRIMARY KEY REFERENCES orders,
+    reason    text        NOT NULL,
+    opened_at timestamptz NOT NULL DEFAULT now()
+)
+"""
+
 
 def create_tables(conn: Conn) -> None:
-    for statement in (ORDERS, IDEMPOTENCY_KEYS):
+    for statement in (ORDERS, IDEMPOTENCY_KEYS, PAYMENT_RECONCILIATIONS):
         conn.execute(statement)
