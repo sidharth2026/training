@@ -63,6 +63,17 @@ def claim_key(conn: Conn, client_id: str, key: str, request_hash: bytes) -> Clai
     return Replay(status_code, body)
 
 
+def stored_answer(conn: Conn, client_id: str, key: str) -> Replay:
+    row = conn.execute(
+        "SELECT response_code, response_body FROM idempotency_keys"
+        " WHERE client_id = %s AND key = %s AND response_code IS NOT NULL",
+        (client_id, key),
+    ).fetchone()
+    if row is None:
+        raise LookupError("no answer stored under this idempotency key")
+    return Replay(*row)
+
+
 def store_answer(
     conn: Conn, client_id: str, key: str, status_code: int, body: Mapping[str, Any]
 ) -> Replay:

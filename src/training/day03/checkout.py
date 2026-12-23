@@ -1,5 +1,6 @@
 """A3.3 · Placing an order and paying for it, in three steps."""
 
+import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -18,8 +19,10 @@ from training.day03.api import (
     bookshop_api,
     claim_order,
 )
-from training.day03.idempotency import Replay, store_answer
+from training.day03.idempotency import Replay, store_answer, stored_answer
 from training.day03.payments import NotPaid, Outcome, Paid, Payments, Unknown, payment_key
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +51,9 @@ def open_order(
         return PendingOrder(row[0], charge_key, amount_minor)
 
 
-def record_outcome(conn: Conn, client_id: str, key: str, order_id: int, outcome: Outcome) -> Replay:
+def settle_order(
+    conn: Conn, client_id: str, key: str, order_id: int, outcome: Outcome, *, was: str
+) -> Replay | None:
     charge_id: str | None = None
     match outcome:
         case Paid(charge_id):
@@ -57,21 +62,39 @@ def record_outcome(conn: Conn, client_id: str, key: str, order_id: int, outcome:
             status_code, status = 402, "payment_failed"
         case Unknown():
             status_code, status = 202, "payment_unknown"
+    updated = conn.execute(
+        "UPDATE orders SET status = %s, charge_id = %s"
+        " WHERE order_id = %s AND status = %s RETURNING order_id",
+        (status, charge_id, order_id, was),
+    ).fetchone()
+    if updated is None:
+        return None
+    body = {"order_id": order_id, "status": status}
+    return store_answer(conn, client_id, key, status_code, body)
+
+
+def record_outcome(conn: Conn, client_id: str, key: str, order_id: int, outcome: Outcome) -> Replay:
     with conn.transaction():
-        updated = conn.execute(
-            "UPDATE orders SET status = %s, charge_id = %s"
-            " WHERE order_id = %s AND status = 'payment_pending' RETURNING order_id",
-            (status, charge_id, order_id),
-        ).fetchone()
-        if updated is None:
-            raise RuntimeError(f"order {order_id} is no longer pending")
+        answer = settle_order(conn, client_id, key, order_id, outcome, was="payment_pending")
+        if answer is None:
+            return _taken_over(conn, client_id, key, order_id, outcome)
         if isinstance(outcome, Unknown):
             conn.execute(
                 "INSERT INTO payment_reconciliations (order_id, reason) VALUES (%s, %s)",
                 (order_id, outcome.reason),
             )
-        body = {"order_id": order_id, "status": status}
-        return store_answer(conn, client_id, key, status_code, body)
+        return answer
+
+
+def _taken_over(conn: Conn, client_id: str, key: str, order_id: int, outcome: Outcome) -> Replay:
+    answer = stored_answer(conn, client_id, key)
+    if isinstance(outcome, Paid) and answer.body["status"] == "payment_failed":
+        log.error(
+            "order %d was settled as not paid, but PayStub charged it: refund charge %s",
+            order_id,
+            outcome.charge_id,
+        )
+    return answer
 
 
 def create_app(

@@ -147,3 +147,59 @@ Limits:
 - An order whose shop died mid-payment stays `payment_pending`, with no reconciliation row. A3.4
   has to look for those as well as for `payment_unknown`.
 - A repeat of an unknown order keeps getting 202 until A3.4 settles it.
+
+## A3.4 · The reconciler
+
+`reconcile` in `src/training/day03/reconciler.py`, built from `briefs/reconciler.md`. Tests in
+`tests/day03/test_reconciler.py`: 21 tests, 54 cases. One run by hand:
+`uv run python -m training.day03.reconciler`.
+
+One run: take over orders a dead shop left `payment_pending`, claim unsettled ones, ask PayStub
+about each once, and record what it said.
+
+| PayStub answers | The order | Answer under the key |
+| --- | --- | --- |
+| 200 with the right charge | `paid` | 201 |
+| 404, more than 60 s after the order became unknown | `payment_failed` | 402 |
+| 404 sooner, an error, or nothing | stays `payment_unknown` | stays 202 |
+
+| Acceptance | Test that shows it |
+| --- | --- |
+| Running it twice changes nothing the second time | `test_a_second_run_changes_nothing` |
+| Two copies never process the same order | `test_two_runs_at_once_never_process_the_same_order` |
+| PayStub still down: the order stays unknown | `test_paystub_down_leaves_the_order_unknown` |
+| The evidence is recorded | `test_the_evidence_is_recorded_on_every_check` |
+
+**Why not `SKIP LOCKED` alone?** Its lock ends with the transaction, and no transaction may stay
+open during a call to PayStub. So a run uses `SKIP LOCKED` for a moment, to write its claim id and
+an end time into the row, and commits. The claim holds after the lock is gone. If the run dies, the
+claim lapses (300 s) and another run takes the order.
+
+What came up on the way (the agent writing the tests found all three by reading the brief):
+
+- **One lease for a whole batch is not enough.** A run with many slow answers could lose its later
+  orders and still ask about them. The claim is now renewed just before each request.
+- **An order that can never be recorded would always come first.** The time of the check is now
+  saved before asking, and one failure does not stop the run.
+- **A charge can arrive after the order was settled as not paid,** if a shop stalls for minutes
+  before charging. The shop now logs an error with the charge id, because a refund is due.
+
+Attacks with real processes:
+
+| Attack | Result |
+| --- | --- |
+| Shop killed mid-payment | 409 until the reconciler takes the order over, then 201: paid |
+| Shop frozen mid-payment, reconciler runs, shop thawed | Paid once, and the client gets 201 |
+| PayStub stopped, then started again | Unknown, still unknown (404 too early), then not paid |
+| Three reconcilers at once, 30 unknown orders | All 30 paid, each asked about exactly once |
+| Reconciler killed after 5 of 20 orders | The next run leaves the claims alone; once they lapse, the other 15 are settled |
+
+15 broken versions of the code were run against the tests, and all 15 failed.
+
+Limits:
+
+- "Not paid" assumes PayStub never takes longer than 60 s to act on a request.
+- If a charge arrives after that and the shop is dead, nothing logs it.
+- PayStub forgets its charges when it restarts, so after a restart a 404 can be wrong. A real
+  provider keeps them.
+- Nothing runs the reconciler on a schedule.

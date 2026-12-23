@@ -1,4 +1,4 @@
-"""A3.2 and A3.3 · The tables behind POST /orders."""
+"""A3.2 to A3.4 · The tables behind the order endpoints and the reconciler."""
 
 from training.day02.transactions import Conn
 
@@ -36,9 +36,16 @@ CREATE TABLE idempotency_keys (
 
 PAYMENT_RECONCILIATIONS = """
 CREATE TABLE payment_reconciliations (
-    order_id  bigint PRIMARY KEY REFERENCES orders,
-    reason    text        NOT NULL,
-    opened_at timestamptz NOT NULL DEFAULT now()
+    order_id      bigint PRIMARY KEY REFERENCES orders,
+    reason        text        NOT NULL,
+    opened_at     timestamptz NOT NULL DEFAULT now(),
+    claim_id      uuid,
+    claimed_until timestamptz,
+    checked_at    timestamptz,
+    evidence      text,
+    settled_at    timestamptz,
+    CONSTRAINT claims_have_an_end CHECK ((claim_id IS NULL) = (claimed_until IS NULL)),
+    CONSTRAINT settled_on_evidence CHECK (settled_at IS NULL OR evidence IS NOT NULL)
 )
 """
 

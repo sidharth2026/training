@@ -4,7 +4,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -54,6 +54,23 @@ def payment_key(client_id: str, key: str) -> str:
     return f"{quote(client_id, safe='')}:{quote(key, safe='')}"
 
 
+def split_payment_key(payment_key: str) -> tuple[str, str]:
+    client_id, _, key = payment_key.partition(":")
+    return unquote(client_id), unquote(key)
+
+
+def require_timeouts(paystub: httpx.Client) -> None:
+    if None in paystub.timeout.as_dict().values():
+        raise ValueError("the PayStub client needs a connect, read, write and pool timeout")
+
+
+def look_up_charge(paystub: httpx.Client, payment_key: str) -> Reply:
+    try:
+        return paystub.get(f"/charges/{quote(payment_key, safe='')}")
+    except httpx.RequestError as error:
+        return error
+
+
 class Payments:
     def __init__(
         self,
@@ -62,8 +79,7 @@ class Payments:
         clock: Callable[[], float],
         sleep: Callable[[float], None],
     ) -> None:
-        if None in paystub.timeout.as_dict().values():
-            raise ValueError("the PayStub client needs a connect, read, write and pool timeout")
+        require_timeouts(paystub)
         self._paystub = paystub
         self._clock = clock
         self._sleep = sleep
@@ -73,13 +89,13 @@ class Payments:
 
         def attempt() -> Paid:
             charged = self._charge(key, amount_minor)
-            if charge_id := _charge_id(charged, 201, amount_minor):
+            if charge_id := charge_id_in(charged, 201, amount_minor):
                 return Paid(charge_id)
-            found = self._look_up(key)
-            if charge_id := _charge_id(found, 200, amount_minor):
+            found = look_up_charge(self._paystub, key)
+            if charge_id := charge_id_in(found, 200, amount_minor):
                 return Paid(charge_id)
             if not _proves_no_charge(charged, found):
-                doubts.append(f"charge: {_describe(charged)}, lookup: {_describe(found)}")
+                doubts.append(f"charge: {describe(charged)}, lookup: {describe(found)}")
             raise _Unconfirmed(retryable=_is_temporary(charged))
 
         try:
@@ -105,14 +121,8 @@ class Payments:
         except httpx.RequestError as error:
             return error
 
-    def _look_up(self, key: str) -> Reply:
-        try:
-            return self._paystub.get(f"/charges/{quote(key, safe='')}")
-        except httpx.RequestError as error:
-            return error
 
-
-def _charge_id(reply: Reply, expected_status: int, amount_minor: int) -> str | None:
+def charge_id_in(reply: Reply, expected_status: int, amount_minor: int) -> str | None:
     if isinstance(reply, httpx.RequestError) or reply.status_code != expected_status:
         return None
     try:
@@ -124,12 +134,15 @@ def _charge_id(reply: Reply, expected_status: int, amount_minor: int) -> str | N
     return charge.charge_id
 
 
+def has_no_charge(found: Reply) -> bool:
+    return isinstance(found, httpx.Response) and found.status_code == 404
+
+
 def _proves_no_charge(charged: Reply, found: Reply) -> bool:
     return (
         isinstance(charged, httpx.Response)
         and charged.status_code not in _CHARGE_MAY_STILL_ARRIVE
-        and isinstance(found, httpx.Response)
-        and found.status_code == 404
+        and has_no_charge(found)
     )
 
 
@@ -139,7 +152,7 @@ def _is_temporary(charged: Reply) -> bool:
     return isinstance(charged, httpx.TransportError)
 
 
-def _describe(reply: Reply) -> str:
+def describe(reply: Reply) -> str:
     if isinstance(reply, httpx.Response):
         return str(reply.status_code)
     return type(reply).__name__
