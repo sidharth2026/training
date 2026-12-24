@@ -1,5 +1,18 @@
 # Day 3 · Failure, retries and idempotency
 
+A timeout doesn't mean "it failed", it means "I don't know". So give every request a key that makes it safe to repeat, and never record "paid" or "not paid" without evidence.
+
+You can't guarantee a message arrives exactly once, but you can make sure it only takes effect once. Let a database constraint decide who was first, and save the result in the same transaction as the work.
+
+Day 3 is about one request whose fate you don't know. Day 2's bugs came from two requests at once. Here, a timeout means unknown, not failed, because a lost request and a lost reply look the same to the caller. You build a bookshop order API that charges through PayStub, a fake payment provider whose faults you switch on.
+
+Main ideas
+Unknown outcomes: ask the provider, repeat safely, or record "unknown" and settle it later.
+Idempotency keys: the client sends the same key with every retry of one order. A primary key on (client_id, key) makes sure the order is placed once.
+Retries: use backoff, jitter and a deadline, only for temporary failures, and in only one layer.
+No open transaction during an HTTP call: commit the order as pending, call the provider, then record the result in a second transaction.
+Outbox: save the event in the same transaction as the order, and publish it afterwards.
+
 1 - Charge.	saw 201, ch_1. Customer charged.
 2 - Same request again.	saw 201, ch_1.	No second charge.
 3 - fail_before.	saw 503. Customer not charged.
