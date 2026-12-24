@@ -7,3 +7,66 @@ A hold has a time limit (a lease), measured on the database's clock.
 The release rule: only free a ticket when you have evidence that nobody paid. An empty seat can be fixed tomorrow, but a seat sold twice can't.
 Write down "payment started" before calling PayStub. When time runs out, that record tells you whether the ticket is safe to free.
 "No such charge" isn't proof straight away, as in A3.4.
+
+## A4.1 · The hold service
+
+`reserve`, `start_payment`, `confirm` and `release` in `src/training/day04/holds.py`, tables in
+`src/training/day04/schema.py`. Tests in `tests/day04/test_holds.py`: 48 tests, 120 cases, written
+from the brief by a separate agent.
+
+### Where each change of state happens
+
+| Change | The one conditional `UPDATE` | Its condition |
+| --- | --- | --- |
+| Payment started (stays `held`) | `START_PAYMENT` | held, no payment yet, lease not ended |
+| `held` or `in_doubt` to `confirmed` | `CONFIRM` | held or in_doubt |
+| `held` to `released` | `RELEASE` | held, and no payment started or evidence given |
+
+If the `UPDATE` changes no row, a `SELECT` then finds out why, only to choose the right answer:
+"already done" or "refused".
+
+### What the handbook's code does in four cases
+
+| Case | Result |
+| --- | --- |
+| 20 buyers, 5 tickets, connection set to REPEATABLE READ | 20 holds |
+| The same request id for another event | The first event's hold comes back |
+| `start_payment` on a connection with a transaction open | Not saved, lost if the process dies |
+| Two workers start a payment for the same hold | Both are allowed |
+
+The first one is day 2's lesson again: the lock makes the buyers queue, but each one counts in a
+snapshot taken before it queued.
+
+### Only one payment attempt per hold
+
+Two workers handle one request, and both start paying. The first is told "not charged" and releases
+the ticket, and somebody else gets it. Then the second worker's charge goes through: paid, and no
+ticket.
+
+So only the first `start_payment` succeeds. If that worker dies, nobody takes over: the lease ends,
+the hold becomes `in_doubt`, and the reconciler finds out. The first plan did allow a second attempt.
+The agent that wrote the tests found the hole in the brief before there was any code.
+
+### Differences from the handbook
+
+- A column `evidence` on `holds`, and a constraint: once a payment was started, a hold cannot be
+  released without saying how it is known that nothing was charged.
+- `clock_timestamp()` instead of `now()`. `now()` is the time the transaction began, so a worker that
+  froze would record a payment start that is too early.
+- A second `start_payment` is refused. The handbook's allows it.
+
+### Tried
+
+- 18 broken versions of the code: the tests caught all of them.
+- 1,019 holds with duplicate workers, workers that die after charging, leases of 5 to 400 ms and two
+  sweepers: never over capacity, and nobody was charged and then lost the ticket. The same run with a
+  second payment attempt allowed: 31 buyers were charged and lost theirs.
+- 20 processes killed with SIGKILL right after `start_payment`: all 20 starts were on record.
+- The 120 cases passed 9 runs in a row, three at a time.
+
+### Known limits
+
+- A worker can freeze after `start_payment` and charge much later than the recorded time. A4.4 has to
+  allow for that when it decides that "no such charge" is proof.
+- `confirm` on a released hold is refused, but nothing is stored about it. A4.2 has to deal with that
+  refund.
