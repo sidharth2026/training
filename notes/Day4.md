@@ -198,3 +198,74 @@ every live hold.
   sold twice. The number to watch is how long the oldest hold is overdue.
 - A hold that cannot be written stops the run, and every overdue hold behind it stays reserved. Nothing
   in the tables can cause that today.
+
+## A4.4 · The reconciler
+
+`reconcile` and `open_longer_than` in `src/training/day04/reconciler.py`. Tests in
+`tests/day04/test_reconciler.py`: 40 tests, 111 cases, written from the brief by a separate agent. By
+hand:
+
+- one run: `uv run python -m training.day04.reconciler`
+- the old ones: `uv run python -m training.day04.reconciler --open-longer-than 3600`
+
+### What counts as evidence
+
+| What it finds | The hold |
+| --- | --- |
+| A charge id already on record | `confirmed`, without asking PayStub |
+| PayStub has the charge, for the right amount | `confirmed` |
+| PayStub's own 404, more than 60 s after the payment started | `released` |
+| The same 404, sooner | stays `in_doubt` |
+| Any other answer, or none | stays `in_doubt` |
+
+**What does "no such charge" prove, and when?** Only that there is none *now*. A request can still be on
+its way. It becomes proof when no attempt can still arrive: a payment can be sending for at most 12
+seconds, plus a margin of 48.
+
+### Invariant 5 in one query
+
+Every hold in doubt has an open reconciliation, and every open reconciliation belongs to a hold in
+doubt. This must return no rows. It runs after every test of the file:
+
+```sql
+SELECT h.request_id, h.state, r.hold_id IS NOT NULL AS has_open_reconciliation
+  FROM holds h
+  FULL JOIN (SELECT hold_id FROM reconciliations WHERE resolved_at IS NULL) r USING (hold_id)
+ WHERE (h.state = 'in_doubt') IS DISTINCT FROM (r.hold_id IS NOT NULL);
+```
+
+### The reviewer's list, tried with real processes
+
+| What was done | How it ended |
+| --- | --- |
+| Shop killed between `start_payment` and the charge | `in_doubt`, then `released`. The buyer gets 402 |
+| Shop killed after the charge, before storing it | `in_doubt`, then `confirmed`. The buyer gets 201 |
+| Shop killed after storing the charge, PayStub restarted and forgot it | `confirmed` from our own record |
+| PayStub stopped for longer than the lease | Nothing changed while it was down. Then `released`: it never got the request |
+| Three shops, four sweepers and two reconcilers, killed 76 times during purchases | 102 charges, 102 confirmed tickets, nothing left open |
+
+### No claims, unlike A3.4
+
+There, a run reserved an order before working on it. Here two copies may ask about the same hold, which
+is harmless, and only one of them can settle it. Less code, same result.
+
+### What came up on the way
+
+- **A 404 from the wrong server** looks like "no charge". With a mistyped address, day 3's check would
+  have released every paid ticket in doubt. Only PayStub's own text counts now.
+- **A release could overtake a charge id that had just been stored.** PostgreSQL re-checks a row that a
+  statement locks, but not a row that it only reads. The release now locks the row in `payments` too.
+- **The first attack could not see a reconciler that does not wait.** It found nothing wrong with either
+  version. With faults on every request and shorter leases it did: 16 buyers charged without a ticket.
+  An attack that finds nothing is only worth something if it finds a planted bug.
+- **A day 3 test failed once** (`test_the_claims_of_a_dead_run_lapse`). It gives a new Python program 4
+  seconds to start. That takes 0.8 seconds normally, and took 5.2 while the attacks were running. The
+  cause is the time limit in the test, not the code.
+
+### Known limits
+
+- PayStub keeps its charges in memory. If it charges, and stops before the shop learns the charge id,
+  the charge is forgotten and the ticket is released. A real provider keeps its records.
+- A request that is held up for longer than 60 seconds, in the shop, the network or PayStub, can still
+  charge after the release. The shop logs it if it is still waiting. Otherwise nobody does.
+- A record that stays open is only listed. A person has to look at it.
