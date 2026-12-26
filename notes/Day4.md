@@ -140,3 +140,61 @@ known. Only PayStub can tell them apart. That is why neither may be released.
 - A charge that arrives after the shop gave up or died is only safe if A4.4 waits long enough before
   it takes "no such charge" as proof.
 - One process pays for about 40 purchases at a time. If PayStub is slow in a rush, the others wait.
+
+## A4.3 · The sweeper
+
+`sweep` and `run` in `src/training/day04/sweeper.py`. Tests in `tests/day04/test_sweeper.py`: 29 tests,
+57 cases, written from the brief by a separate agent. One run by hand:
+`uv run python -m training.day04.sweeper`. Every two seconds: put `watch -n 2` in front.
+
+### What it does with a hold whose lease has ended
+
+| Our records say | The hold becomes | Tickets |
+| --- | --- | --- |
+| No payment was started | `released` | free again |
+| A payment was started | `in_doubt`, with an open reconciliation | still counted |
+
+The clock says that the time ran out. It does not say what happened. Only `payment_started_at` does.
+
+### One statement
+
+Finding the holds, changing them and opening the reconciliations is one SQL statement, committed as
+soon as it has run.
+
+- The handbook's version uses a transaction with several statements. Tried by hand: a sweeper that
+  froze just before its `COMMIT` kept its rows locked, and a buyer who had paid could not be confirmed.
+- With one statement there is no such moment. A frozen sweeper blocks nobody.
+- `FOR UPDATE SKIP LOCKED` lets several sweepers run at once. Nobody waits, and each hold is settled
+  once.
+
+### `now()` here, `clock_timestamp()` in A4.1
+
+With 60,000 live holds, finding the overdue ones took 0.2 ms with `now()` and 20 ms with
+`clock_timestamp()`. `now()` has one value for the whole statement, so PostgreSQL can jump to the right
+place in the index `holds_due`. `clock_timestamp()` can change from row to row, so it has to look at
+every live hold.
+
+### What came up on the way
+
+- **A sweeper that dies has not always done nothing.** Killed in the middle of its statement, the
+  database finished the work anyway. The promise is all or nothing: every hold of the batch is settled
+  with its reconciliation, or none is.
+- **Locked holds must not count towards the batch.** Otherwise four sweepers get in each other's way,
+  see short batches and stop: 1,950 of 2,000 holds were left over.
+- **A stricter default isolation level** made three of four sweepers fail. A run now sets READ
+  COMMITTED itself.
+
+### Tried
+
+- 13 broken versions of this code: the tests caught all of them.
+- Purchases on two servers, holds nobody paid for, and four sweepers that were killed 72 times in 20
+  seconds: never over capacity, no hold in doubt without its reconciliation, nobody charged and then
+  released, and no hold more than 0.52 seconds overdue. The same run with a sweeper that ignores
+  started payments: 57 buyers were charged and lost their ticket.
+
+### Known limits
+
+- Nothing starts the sweeper by itself. If the timer stops, tickets stay reserved: too full, never
+  sold twice. The number to watch is how long the oldest hold is overdue.
+- A hold that cannot be written stops the run, and every overdue hold behind it stays reserved. Nothing
+  in the tables can cause that today.

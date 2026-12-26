@@ -1,23 +1,18 @@
 """A4.2 · Start the ticket shop by hand: uv run python -m training.day04.tickets [--reset]"""
 
 import argparse
-import os
 
 import psycopg
 import uvicorn
-from psycopg.conninfo import make_conninfo
 
 from training.day03.config import paystub_client
 from training.day04.api import create_app
+from training.day04.config import concerts_dsn
 from training.day04.schema import create_tables
 
 CLIENTS = {"test-token": "demo"}
 TICKET_PRICE_MINOR = 250_000
 CAPACITY = 10
-
-
-def concerts_dsn() -> str:
-    return make_conninfo(os.environ["TRAINING_DSN"], options="-c search_path=concerts")
 
 
 def prepare_database(dsn: str, *, reset: bool) -> int:
