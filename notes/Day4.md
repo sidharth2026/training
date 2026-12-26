@@ -70,3 +70,73 @@ The agent that wrote the tests found the hole in the brief before there was any 
   allow for that when it decides that "no such charge" is proof.
 - `confirm` on a released hold is refused, but nothing is stored about it. A4.2 has to deal with that
   refund.
+
+## A4.2 · Buying a ticket
+
+`POST /events/{id}/purchases` in `src/training/day04/api.py`, the steps in
+`src/training/day04/purchases.py`. Tests in `tests/day04/test_purchases.py`: 39 tests, 98 cases,
+written from the brief by a separate agent. By hand: start PayStub on port 8100, then
+`uv run python -m training.day04.tickets`.
+
+### The steps
+
+1. `reserve` the tickets
+2. store the amount
+3. `start_payment`
+4. charge through PayStub, with no database connection open
+5. paid: store the charge id, then `confirm`. Not paid: `release` with evidence. Unknown: leave it
+6. answer with the state the hold has now
+
+Each step is committed before the next one begins.
+
+### The fault table
+
+| PayStub | Hold | Charges | Answer |
+| --- | --- | --- | --- |
+| `ok` | `confirmed` | 1 | 201 |
+| `fail_before` | `released` | 0 | 402 |
+| `fail_after` | `confirmed` | 1 | 201 |
+| `slow` | `confirmed` | 1 | 201 |
+| stopped | `held`, payment started | not known | 202 |
+
+### The shop is killed in the middle
+
+Tried with real processes and SIGKILL, then the same request sent again to another server:
+
+| Killed | Hold | Charges | The same request again |
+| --- | --- | --- | --- |
+| before `start_payment` | `held` | 0 | 201: the repeat finishes the purchase, 1 charge |
+| between `start_payment` and the charge | `held` | 0 | 202, until the reconciler has asked |
+| between the charge and storing it | `held` | 1 | 202, until the reconciler has asked |
+| between storing the charge and `confirm` | `held` | 1 | 201: the repeat confirms it |
+| after `confirm` | `confirmed` | 1 | 201 |
+
+The second and third row look the same from our side: a payment was started, and nothing more is
+known. Only PayStub can tell them apart. That is why neither may be released.
+
+### What came up on the way
+
+- **A free ticket.** The bookshop uses the same PayStub. A ticket bought with the key of a book order
+  at the same price got the charge for the book. The keys of tickets now start with `tickets:`.
+- **A repeat could have given a ticket away during the payment**, if the lease ended meanwhile. The
+  brief left it open, and the agent writing the tests found it. The repeat now releases without
+  evidence, and the database refuses that once a payment was started.
+- **There is no table of idempotency keys.** The hold is the record of the request, so the stored
+  answer and the state cannot disagree. A repeat during the payment gets 202, not day 3's 409.
+- **Refund due** is a charge id in `payments` next to a hold that is `released`. It is also logged:
+  `SELECT request_id, charge_id FROM holds JOIN payments USING (hold_id) WHERE state = 'released'
+  AND charge_id IS NOT NULL`
+
+### Tried
+
+- 17 broken versions of this code: the tests caught all of them.
+- Two servers, duplicate requests, changing faults, leases of a quarter of a second and a sweeper, two
+  runs with 588 holds: never over capacity, no confirmed ticket without its own charge, nobody
+  charged and then released, and no final answer that changed. The same run with the fault of the
+  second point above planted: one buyer was charged and lost the ticket.
+
+### Known limits
+
+- A charge that arrives after the shop gave up or died is only safe if A4.4 waits long enough before
+  it takes "no such charge" as proof.
+- One process pays for about 40 purchases at a time. If PayStub is slow in a rush, the others wait.

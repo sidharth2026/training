@@ -1,4 +1,4 @@
-"""A4.1 · The tables behind the ticket sale."""
+"""A4.1 and A4.2 · The tables behind the ticket sale."""
 
 from training.day02.transactions import Conn
 
@@ -44,7 +44,15 @@ CREATE TABLE reconciliations (
 )
 """
 
+PAYMENTS = """
+CREATE TABLE payments (
+    hold_id      bigint PRIMARY KEY REFERENCES holds,
+    amount_minor bigint NOT NULL CHECK (amount_minor > 0),
+    charge_id    text
+)
+"""
+
 
 def create_tables(conn: Conn) -> None:
-    for statement in (EVENTS, HOLDS, HOLDS_DUE, RECONCILIATIONS):
+    for statement in (EVENTS, HOLDS, HOLDS_DUE, RECONCILIATIONS, PAYMENTS):
         conn.execute(statement)
