@@ -329,3 +329,39 @@ The first version spent its steps on sweeping empty tables: 296 sweeps for 20 re
 How often one full run found a planted bug, in 4 runs each: the sweeper's bugs 4 of 4, most others 3 or 4
 of 4, but **"holds in doubt are not counted" only 1 of 4**. A run that passes says "not found this time".
 The example tests of A4.1 catch that one every time, so both kinds are needed.
+
+## A4.6 · Fencing
+
+`TicketPrinter` in `src/training/day04/printer.py`: it remembers the highest token it has seen for each
+event and prints only for a higher one. The token is the `hold_id`. Tests in
+`tests/day04/test_printer.py`: 6 tests.
+
+### The timeline of 4.6, replayed
+
+The lease check is taken out of `start_payment` for this test.
+
+| Time | What happens |
+| --- | --- |
+| 0:00 | Worker A reserves the last ticket for buyer 1. Token 1 |
+| 0:10 | A freezes |
+| 5:00 | The lease ends and the sweeper releases the hold |
+| 5:01 | Buyer 2 reserves the ticket, pays and gets it printed. Token 2 |
+| 6:00 | A wakes, charges buyer 1 and asks to print with token 1. **Refused: 1 is not above 2** |
+
+Also tried with a real process, stopped with SIGSTOP and woken with SIGCONT: the same.
+
+### What the token does and does not protect
+
+- **It protects the ticket, not the money.** Buyer 1 was charged. With the check in `start_payment` in
+  place, the same worker stops before any money moves. The check is the first line of defence, and the
+  token is for things that cannot look into our table.
+- **It works only once the newer token has arrived.** If A wakes before buyer 2's ticket is printed, the
+  printer has seen nothing higher, and prints for both.
+- **It fits only one seat per event.** With two seats, both buyers are in the right, but the slower one
+  has the lower token and is refused after paying. A real hall needs a token for each seat.
+- The printer keeps its memory in the process. After a restart it would accept an old token.
+
+The second and third point are tests marked `demonstration`.
+
+The worker in the test prints before it calls `confirm`. The other way round, `confirm` would refuse a
+released hold first, and the printer would never be asked.
