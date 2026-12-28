@@ -1,4 +1,4 @@
-"""A4.1 and A4.2 · The tables behind the ticket sale."""
+"""A4.1, A4.2 and A4.7 · The tables behind the ticket sale."""
 
 from training.day02.transactions import Conn
 
@@ -24,6 +24,8 @@ CREATE TABLE holds (
     created_at         timestamptz NOT NULL DEFAULT now(),
     resolved_at        timestamptz,
     evidence           text,
+    renewals           integer NOT NULL DEFAULT 0,
+    CONSTRAINT renewed_at_most_three_times CHECK (renewals BETWEEN 0 AND 3),
     CONSTRAINT released_on_evidence CHECK (
         state <> 'released' OR payment_started_at IS NULL OR coalesce(evidence ~ '\S', false)
     )

@@ -365,3 +365,49 @@ The second and third point are tests marked `demonstration`.
 
 The worker in the test prints before it calls `confirm`. The other way round, `confirm` would refuse a
 released hold first, and the printer would never be asked.
+
+## A4.7 · Renewal
+
+`renew` in `src/training/day04/holds.py`, and a column `renewals` on `holds`. Tests in
+`tests/day04/test_renewal.py`: 11 tests, 18 cases. The state machine of A4.5 has a renew rule now and
+still passes.
+
+A renewal gives the hold 5 more minutes *from now*. It never makes a lease shorter. Like every change of
+a hold it is one conditional `UPDATE`. Its conditions:
+
+| Condition | Otherwise |
+| --- | --- |
+| The hold is `held` | refused |
+| Its lease has not ended. Exactly at the end is too late | refused |
+| It has been renewed fewer than 3 times | `RenewalsUsedUp` |
+| No payment was started | `PaymentAlreadyStarted` |
+
+### The bound
+
+> The longest possible life of a hold is its first lease plus three renewals: 5 + 3 x 5 = **20 minutes**
+> in the ticket shop. After that the next run of the sweeper settles it.
+
+Why it holds:
+
+- A renewal ends 5 minutes from now, and "now" is before the old end. So each one adds less than 5
+  minutes.
+- There are at most three. The `UPDATE` checks it, and the constraint `renewed_at_most_three_times` does
+  too, against any later code. Ten renewals at the same instant: three succeed.
+- The caller cannot choose the length. With a length as an argument, one call could ask for a year, and
+  there would be no bound to state.
+
+`test_the_longest_life_of_a_hold_is_its_lease_and_three_renewals` renews three times at the last
+possible microsecond.
+
+### Two decisions the exercise leaves open
+
+- **No renewal once a payment was started.** Renewal is for a buyer who is still typing. Later it would
+  only keep an unknown payment away from the reconciler for longer.
+- **A repeated click uses up a renewal.** Renewing has no key of its own, so two quick clicks count
+  twice.
+
+### Tried
+
+9 broken versions of `renew`: the tests caught all of them. The state machine noticed only 2 (a fourth
+renewal, and a renewal after the end), which is A4.5's lesson again: it needs the example tests beside
+it.

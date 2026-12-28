@@ -1,4 +1,4 @@
-"""A4.1 · Holding tickets while they are being paid for."""
+"""A4.1 and A4.7 · Holding tickets while they are being paid for."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -36,6 +36,14 @@ class PaymentAlreadyStarted(IllegalTransition):
     pass
 
 
+class RenewalsUsedUp(IllegalTransition):
+    pass
+
+
+RENEWAL: Final = timedelta(minutes=5)
+MAX_RENEWALS: Final = 3
+
+
 LOCK_EVENT: Final = "SELECT capacity FROM events WHERE event_id = %s FOR UPDATE"
 
 FIND_HOLD: Final = """
@@ -60,6 +68,18 @@ UPDATE holds
    AND payment_started_at IS NULL
    AND expires_at > clock_timestamp()
 RETURNING hold_id
+"""
+
+RENEW: Final = """
+UPDATE holds
+   SET expires_at = greatest(expires_at, clock_timestamp() + %(renewal)s),
+       renewals = renewals + 1
+ WHERE request_id = %(request_id)s
+   AND state = 'held'
+   AND payment_started_at IS NULL
+   AND renewals < %(max_renewals)s
+   AND expires_at > clock_timestamp()
+RETURNING expires_at
 """
 
 CONFIRM: Final = """
@@ -139,6 +159,25 @@ def start_payment(conn: Conn, request_id: str) -> None:
         raise IllegalTransition(f"{request_id}: cannot start a payment when {state}")
 
     run_with_retry(conn, work, isolation="READ COMMITTED")
+
+
+def renew(conn: Conn, request_id: str) -> datetime:
+    def work(conn: Conn) -> datetime:
+        limits = {"request_id": request_id, "renewal": RENEWAL, "max_renewals": MAX_RENEWALS}
+        renewed = conn.execute(RENEW, limits).fetchone()
+        if renewed is not None:
+            expires_at: datetime = renewed[0]
+            return expires_at
+        state, started, lease_runs = _look_at(conn, request_id)
+        if state != "held":
+            raise IllegalTransition(f"{request_id}: cannot renew when {state}")
+        if not lease_runs:
+            raise IllegalTransition(f"{request_id}: the lease has ended")
+        if started:
+            raise PaymentAlreadyStarted(f"{request_id}: a payment was already started")
+        raise RenewalsUsedUp(f"{request_id}: renewed {MAX_RENEWALS} times already")
+
+    return run_with_retry(conn, work, isolation="READ COMMITTED")
 
 
 def confirm(conn: Conn, request_id: str) -> None:
