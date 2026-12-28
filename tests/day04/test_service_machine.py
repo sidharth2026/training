@@ -1,4 +1,4 @@
-"""A4.5: random sequences of operations against the hold service in PostgreSQL."""
+"""A4.5 and A4.7: random sequences of operations against the hold service in PostgreSQL."""
 
 from contextlib import suppress
 from datetime import timedelta
@@ -24,11 +24,14 @@ from hypothesis.stateful import (
 from training.day02.transactions import Conn
 from training.day04 import sweeper
 from training.day04.holds import (
+    MAX_RENEWALS,
+    RENEWAL,
     IllegalTransition,
     InsufficientCapacity,
     RequestMismatch,
     confirm,
     release,
+    renew,
     reserve,
     start_payment,
 )
@@ -36,6 +39,7 @@ from training.day04.reconciler import reconcile
 
 CAPACITY = 5
 LEASE = timedelta(minutes=5)
+LONGEST_LIFE = LEASE + MAX_RENEWALS * RENEWAL + timedelta(seconds=1)
 PRICE = 100
 REFUSED = "the provider refused the payment"
 
@@ -80,6 +84,10 @@ SELECT '5: doubt and open reconciliation do not match', coalesce(h.request_id, '
   FROM holds h
   FULL JOIN (SELECT hold_id FROM reconciliations WHERE resolved_at IS NULL) r USING (hold_id)
  WHERE (h.state = 'in_doubt') IS DISTINCT FROM (r.hold_id IS NOT NULL)
+UNION ALL
+SELECT 'the bound: lives longer than a lease and three renewals', request_id
+  FROM holds
+ WHERE expires_at > created_at + %s
 """
 STARTED = "h.payment_started_at IS NULL"
 PLANTED = [
@@ -145,6 +153,15 @@ class HoldServiceMachine(RuleBasedStateMachine):
             start_payment(self.conn, request_id)
 
     @rule(request_id=requests)
+    def renew(self, request_id: str) -> None:
+        lease = self.conn.execute(
+            "SELECT expires_at <= clock_timestamp() FROM holds WHERE request_id = %s", (request_id,)
+        ).fetchone()
+        with suppress(IllegalTransition):
+            renew(self.conn, request_id)
+            assert lease == (False,), f"{request_id}: renewed after its lease had ended"
+
+    @rule(request_id=requests)
     def confirm(self, request_id: str) -> None:
         with suppress(IllegalTransition):
             confirm(self.conn, request_id)
@@ -154,10 +171,11 @@ class HoldServiceMachine(RuleBasedStateMachine):
         with suppress(IllegalTransition):
             release(self.conn, request_id, evidence=evidence)
 
-    @rule(minutes=st.sampled_from([1, 5, 10]), swept=st.booleans())
+    @rule(minutes=st.sampled_from([1, 4, 5, 10]), swept=st.booleans())
     def time_passes(self, minutes: int, swept: bool) -> None:
         self.conn.execute(
-            "UPDATE holds SET expires_at = expires_at - %(time)s,"
+            "UPDATE holds SET created_at = created_at - %(time)s,"
+            " expires_at = expires_at - %(time)s,"
             " payment_started_at = payment_started_at - %(time)s",
             {"time": timedelta(minutes=minutes)},
         )
@@ -172,7 +190,7 @@ class HoldServiceMachine(RuleBasedStateMachine):
 
     @invariant()
     def no_invariant_is_broken(self) -> None:
-        broken = self.conn.execute(BROKEN_INVARIANTS, (REFUSED,)).fetchall()
+        broken = self.conn.execute(BROKEN_INVARIANTS, (REFUSED, LONGEST_LIFE)).fetchall()
         assert not broken, broken
 
 
