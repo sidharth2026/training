@@ -269,3 +269,63 @@ is harmless, and only one of them can settle it. Less code, same result.
 - A request that is held up for longer than 60 seconds, in the shop, the network or PayStub, can still
   charge after the release. The shop logs it if it is still waiting. Otherwise nobody does.
 - A record that stays open is only listed. A person has to look at it.
+
+## A4.5 · The machine against the database
+
+`HoldServiceMachine` in `tests/day04/test_service_machine.py`. It is lab 4's state machine, but its rules
+call the real `reserve`, `start_payment`, `confirm`, `release`, `sweep` and `reconcile`. Time passes by
+shifting the leases in the table. Each run tries 200 random sequences of up to 15 steps.
+
+After every step, one SQL statement looks for broken invariants and names them:
+
+| Invariant | What the SQL looks for |
+| --- | --- |
+| 1 | An event whose holds that are not released add up to more than its capacity |
+| 3 | A hold that was `confirmed` or `released` before and is something else now |
+| 4 | A `released` hold whose payment was started, without evidence from the provider |
+| 5 | A hold in doubt without an open reconciliation, or the other way round |
+
+### Bugs planted in the sweeper, and the shortest sequence that shows each
+
+**It releases on the clock**, whether or not a payment was started. Invariant 4:
+
+```text
+requests_0 = state.first_hold(quantity=1, paying=False)
+state.start_payment(request_id=requests_0)
+state.time_passes(minutes=5, swept=True)
+```
+
+A ticket was held, its payment started, the lease ran out, and the ticket was given away. The same three
+steps as in the lab. If the planted sweeper leaves out the evidence, the machine is not even needed:
+the constraint `released_on_evidence` refuses the write.
+
+**It opens no reconciliation.** Invariant 5: a hold is in doubt and nobody is told.
+
+```text
+requests_0 = state.first_hold(quantity=1, paying=True)
+state.time_passes(minutes=5, swept=True)
+```
+
+**It also sweeps confirmed holds.** Invariant 3: a sale is undone.
+
+```text
+requests_0 = state.first_hold(quantity=1, paying=False)
+state.confirm(request_id=requests_0)
+state.time_passes(minutes=5, swept=True)
+```
+
+These three stay in the file as tests marked `demonstration`: they pass as long as the machine finds the
+bug.
+
+### How the sequences are chosen matters more than how many there are
+
+The first version spent its steps on sweeping empty tables: 296 sweeps for 20 reservations. What helped:
+
+- Every sequence starts with one hold, sometimes already being paid for.
+- 5 seats and orders of 1 to 5, instead of 10 seats and orders of 1 to 6. Two orders now often add up to
+  too much, so overselling gets a chance to show.
+- Reconciling only when something is in doubt.
+
+How often one full run found a planted bug, in 4 runs each: the sweeper's bugs 4 of 4, most others 3 or 4
+of 4, but **"holds in doubt are not counted" only 1 of 4**. A run that passes says "not found this time".
+The example tests of A4.1 catch that one every time, so both kinds are needed.
