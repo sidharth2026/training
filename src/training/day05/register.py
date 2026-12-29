@@ -1,4 +1,4 @@
-"""A5.2 and A5.3 · A register of entries that vouch for each other."""
+"""A5.2 to A5.4 · A register of entries that vouch for each other."""
 
 import hashlib
 import json
@@ -114,7 +114,7 @@ def verify(conn: Conn, stream: str, *, known: Mapping[int, bytes] = NOTHING_KNOW
     def work(conn: Conn) -> Head:
         conn.execute(USE_OUR_OWN_TABLES)
         computed = Head(0, GENESIS)
-        for entry in _entries(conn, stream):
+        for entry in stored_entries(conn, stream):
             computed = _follow(stream, computed, entry)
             if known.get(computed.seq, computed.entry_hash) != computed.entry_hash:
                 raise ChainBroken(
@@ -173,7 +173,7 @@ def _head(conn: Conn, query: str, stream: str) -> Head | None:
     return None if row is None else Head(row[0], row[1])
 
 
-def _entries(conn: Conn, stream: str) -> Iterator[StoredEntry]:
+def stored_entries(conn: Conn, stream: str) -> Iterator[StoredEntry]:
     with conn.cursor(name="register_entries_in_order") as cursor:
         cursor.itersize = ROWS_AT_A_TIME
         for row in cursor.execute(READ_ENTRIES, (stream,)):

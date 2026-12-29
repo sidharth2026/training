@@ -1,4 +1,4 @@
-"""A5.2 and A5.3 · The register by hand: uv run python -m training.day05.school --help"""
+"""A5.2 to A5.4 · The register by hand: uv run python -m training.day05.school --help"""
 
 import argparse
 import os
@@ -24,6 +24,7 @@ from training.day05.anchors import (
     write_witness,
 )
 from training.day05.canonical import normalise_text
+from training.day05.export import CannotExport, export_to_file
 from training.day05.register import ChainBroken, append, verify_all
 from training.day05.schema import allow_anchoring, allow_writing, create_tables
 
@@ -121,6 +122,17 @@ def check(dsn: str, school_class: str | None, witness: Path | None) -> int:
     return 0
 
 
+def export(dsn: str, path: Path) -> int:
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        try:
+            export_to_file(conn, path)
+        except (CannotExport, OSError) as error:
+            print(f"NOT EXPORTED: {error}")
+            return 1
+    print(f"exported to {path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="A school's register of exam marks.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -136,6 +148,8 @@ def main() -> int:
     checking = commands.add_parser("verify", help="check one class, or all of them")
     checking.add_argument("school_class", nargs="?")
     checking.add_argument("--witness", type=Path, metavar="FILE", help="also use these anchors")
+    exporting = commands.add_parser("export", help="write a file that others can check")
+    exporting.add_argument("file", type=Path)
     options = parser.parse_args()
     if options.command == "new-key":
         return new_key()
@@ -143,6 +157,8 @@ def main() -> int:
     prepare_database(dsn)
     if options.command == "append":
         return add_mark(dsn, options.school_class, options.student, options.marks)
+    if options.command == "export":
+        return export(dsn, options.file)
     if options.command == "verify":
         return check(dsn, options.school_class, options.witness)
     try:

@@ -191,3 +191,74 @@ another server, an auditor, or paper.
 
 - 14 broken versions of the code: the tests caught all of them.
 - Six writers, three jobs and three checkers at once: no false alarm, and every anchor once in the witness.
+
+## A5.4 · An export, and two verifiers
+
+- The page: `docs/register_export_format.md`
+- The exporter: `src/training/day05/export.py`
+- Our verifier: `src/training/day05/verify_register.py`, one file that imports nothing of ours
+- The second verifier: `src/training/day05/second_verifier.py`, unchanged since its author handed it over
+
+Tests in `tests/day05/test_export.py`: 48 tests, 514 cases, written by a separate agent. By hand:
+
+- `uv run python -m training.day05.school export register.txt`
+- `uv run python src/training/day05/verify_register.py register.txt --key <64 hex digits>`, then `echo $?`:
+  0 verified, 1 broken, 2 could not check
+- An entry needs no program of ours at all:
+  `{ printf 'entry\0'; sed -n 2p register.txt | cut -d' ' -f3- | tr -d '\n'; } | sha256sum`
+
+### Who wrote the second one?
+
+A fresh agent, not a session started by hand. It got the page, the command line, one honest export and its
+public key, in a folder with its own Python where the package `training` is not installed. The log of its
+commands shows no other project folder opened. So it is independent of our code, but both were written by
+the same kind of model and check signatures with the same library, `cryptography`.
+
+### The four tampered exports
+
+| Export | Predicted | Both say | Ours names |
+| --- | --- | --- | --- |
+| One digit of a mark changed | broken, its hash is wrong | 1 | that entry |
+| Changed, and every later hash rebuilt | broken, not what was anchored | 1 | the first anchored entry from there on |
+| The newest entries cut off, the counts made to fit | broken, an anchored entry is missing | 1 | the first missing entry |
+| The rewrite, signed again with another key | broken, an unknown key | 1 | the entry of the first anchor |
+
+### Why the file holds the exact bytes
+
+Tried with a file of JSON objects first: the checker then has to write the canonical form itself. An
+ordinary Python checker raised a false alarm about "Zoë", and `jq` about a control character. A mark that
+is written twice (99 and 41) got through. With the hashed bytes in the line, `sha256sum` is enough.
+
+### Where the page was not enough
+
+- **Before the second author got it**, the author of the tests found about thirty kinds of file with an
+  undecided result. The page is now built around one ordered rule: the first line, then what is wrong, then
+  what is missing.
+- **The second author** built a working verifier from the page and never disagreed with ours, but named
+  sentences that can be read in two ways. They are the seven clarifications at the end of the page.
+- The page has about 1,300 words, so "one page" is stretched.
+
+### What came up on the way
+
+- **A crash in Python ends with 1, and 1 means broken.** Without the library, or with a name that the
+  terminal cannot print, an honest register would have been called forged. A failure of the checker itself
+  is now always 2.
+- **`str.splitlines()` splits inside names.** Only the byte 0A ends a line.
+- **A class without an anchor is "could not check".** Otherwise somebody removes the anchors, rewrites the
+  class and gets a clean result.
+
+### What the file alone does not show
+
+- The newest entries removed together with their anchors, or a class with all of its anchors: both
+  verifiers say 0. With `--earlier` and last week's export they say 1.
+- How new the file is, and which register it is from.
+- One entry or anchor that has no canonical form stops every export until an administrator has looked.
+
+### Tried
+
+- 55 files and calls with the exit code predicted from the page: both were right every time.
+- 7,634 files with random damage and 9,163 with hashes and signatures rebuilt after the edit: not one
+  disagreement. In the first group 42 were still verified, and in all of them only the order of the anchors
+  had changed, which the page allows.
+- 25 broken versions of the exporter and of our verifier: the tests caught all of them.
+- A million entries: exported in 22 seconds and checked in 16.5, with less than 60 MB of memory.
