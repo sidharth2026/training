@@ -29,6 +29,7 @@ from training.day05.register import (
     verify,
 )
 
+PURPOSE: Final = b"anchor"
 PRIVATE_KEY: Final = "ANCHOR_PRIVATE_KEY"
 PUBLIC_KEYS: Final = "ANCHOR_PUBLIC_KEYS"
 HASH_BYTES: Final = 32
@@ -90,14 +91,25 @@ class Signer:
         raise TypeError("a Signer holds a private key and cannot be pickled")
 
     def sign(self, stream: str, head: Head, at: datetime) -> Anchor:
-        if at.utcoffset() is None:
-            raise ValueError("the time of an anchor needs a zone")
         if head.seq < 1 or len(head.entry_hash) != HASH_BYTES:
             raise ValueError("there is no entry with this number and hash to anchor")
-        in_utc = at.astimezone(UTC).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
-        message = _signed_bytes(stream, head.seq, head.entry_hash, in_utc)
-        signature = self._private_key.sign(message)
-        return Anchor(stream, head.seq, head.entry_hash, in_utc, self.key_id, signature)
+        at_text = in_utc(at)
+        statement = _statement(stream, head.seq, head.entry_hash, at_text)
+        signature = self.sign_statement(PURPOSE, statement)
+        return Anchor(stream, head.seq, head.entry_hash, at_text, self.key_id, signature)
+
+    def sign_statement(self, purpose: bytes, statement: JsonValue) -> bytes:
+        return self._private_key.sign(message_for(purpose, statement))
+
+
+def in_utc(at: datetime) -> str:
+    if at.utcoffset() is None:
+        raise ValueError("the time of an anchor needs a zone")
+    return at.astimezone(UTC).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
+
+
+def message_for(purpose: bytes, statement: JsonValue) -> bytes:
+    return purpose + b"\x00" + canonical_json(statement)
 
 
 def key_id_of(public_key: Ed25519PublicKey) -> str:
@@ -192,9 +204,8 @@ def read_witness(path: Path) -> list[Anchor]:
     return [_read_line(line) for line in lines]
 
 
-def _signed_bytes(stream: str, seq: int, head_hash: bytes, at: str) -> bytes:
-    statement = canonical_json({"stream": stream, "seq": seq, "head": head_hash.hex(), "at": at})
-    return b"anchor\x00" + statement
+def _statement(stream: str, seq: int, head_hash: bytes, at: str) -> JsonValue:
+    return {"stream": stream, "seq": seq, "head": head_hash.hex(), "at": at}
 
 
 def _problem_with(anchor: Anchor, keys: Mapping[str, Ed25519PublicKey]) -> str | None:
@@ -204,8 +215,8 @@ def _problem_with(anchor: Anchor, keys: Mapping[str, Ed25519PublicKey]) -> str |
     if anchor.seq < 1 or len(anchor.head_hash) != HASH_BYTES:
         return "its anchor is about an entry that cannot exist"
     try:
-        message = _signed_bytes(anchor.stream, anchor.seq, anchor.head_hash, anchor.at)
-        key.verify(anchor.signature, message)
+        statement = _statement(anchor.stream, anchor.seq, anchor.head_hash, anchor.at)
+        key.verify(anchor.signature, message_for(PURPOSE, statement))
     except (InvalidSignature, NotCanonicalisable):
         return "its anchor has a signature that does not fit"
     return None

@@ -262,3 +262,51 @@ is written twice (99 and 41) got through. With the hashed bytes in the line, `sh
   had changed, which the page allows.
 - 25 broken versions of the exporter and of our verifier: the tests caught all of them.
 - A million entries: exported in 22 seconds and checked in 16.5, with less than 60 MB of memory.
+
+## A5.5 · One root over many streams
+
+`src/training/day05/merkle.py` has the functions of section 5.8 and `root_from_proof`.
+`src/training/day05/roots.py` signs one root over the heads of all classes and gives each class a receipt.
+Tests in `tests/day05/test_roots.py`: 23 tests, 215 cases, written together with the code and not by a
+separate agent.
+
+- `anchor_together` checks every class against its earlier receipts, then signs one root over the good ones.
+  A class that fails is left out and reported.
+- A receipt holds the head of one class, its place in the tree, at most five hashes for 30 classes, and the
+  signed root.
+- `verify_with_receipts` needs the entries of that one class and its receipt. All other classes can be gone.
+
+### What has to be kept safe?
+
+Only the signed root. For 30 classes that is 248 bytes per run instead of 9,047 for 30 separate anchors, and
+it does not grow with the number of classes. The receipts can lie anywhere: a changed one no longer leads to
+the root. But a root without its receipts says nothing about any class, so losing them is losing the
+evidence.
+
+### What a root alone would have got wrong
+
+- **The size has to be signed too.** For 816 of the 820 places in trees of 1 to 40 leaves, the same proof
+  also fits a place in a tree of another size: the third of three is also the second of two. Within one size
+  it fits one place only.
+- **A hash does not hide a mark.** The proof of one class contains the leaf hash of its neighbour. For a class
+  with a single entry, trying all marks from 0 to 100 found the right one at once. Every leaf now has 16
+  random bytes, and only the class itself gets them in its receipt.
+- **Leaves and nodes need different first bytes.** Without them, two hashes next to each other pass as a leaf
+  that nobody put in.
+
+### Known limits
+
+- The root says how many classes it covers, not which. Whoever sees only the root does not notice that a class
+  was left out. The job reports it.
+- Every class needs its earlier receipts at the next run. Without them, the job would sign a rewritten register.
+  That is why `earlier` has no default value.
+- It is a library and not part of `school`, which still makes the anchors of A5.3. The table, the witness and
+  the export of A5.4 do not know about roots.
+- `inclusion_proof` builds half the tree again for every class: 1 ms for 30 classes, 1.7 seconds for 1,000.
+
+### Tried
+
+- The roots of eight published test vectors for RFC 6962 come out the same.
+- Five writers saved 3,346 marks while 19 common signatures were made: 570 receipts, no false alarm.
+- 24 broken versions. Two got through at first: the exact bytes that are signed, and a signed receipt about
+  entry 0. Both have a test now.
