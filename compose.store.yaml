@@ -1,0 +1,47 @@
+name: training-store
+
+services:
+  store:
+    image: chrislusf/seaweedfs:4.59@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    command:
+      - server
+      - -dir=/data
+      - -ip=store
+      - -ip.bind=0.0.0.0
+      - -master.volumeSizeLimitMB=64
+      - -volume.max=0
+      - -s3
+      - -s3.config=/etc/seaweedfs/identities.json
+    configs:
+      - source: identities
+        target: /etc/seaweedfs/identities.json
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - anchors:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+volumes:
+  anchors:
+
+configs:
+  identities:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "anchorer",
+            "credentials": [{"accessKey": "anchorer", "secretKey": "training-anchorer"}],
+            "actions": ["Read", "Write", "List", "GetObjectRetention", "PutObjectRetention"]
+          },
+          {
+            "name": "admin",
+            "credentials": [{"accessKey": "admin", "secretKey": "training-admin"}],
+            "actions": ["Admin", "Read", "Write", "List", "Tagging", "BypassGovernanceRetention"]
+          }
+        ]
+      }

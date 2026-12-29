@@ -1,8 +1,9 @@
-"""A5.2 to A5.6 · The register by hand: uv run python -m training.day05.school --help"""
+"""A5.2 to A5.7 · The register by hand: uv run python -m training.day05.school --help"""
 
 import argparse
 import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import psycopg
@@ -27,12 +28,15 @@ from training.day05.anchors import (
 )
 from training.day05.canonical import normalise_text
 from training.day05.export import CannotExport, export_to_file
+from training.day05.locked_store import LockedStore, store_from_environment
 from training.day05.register import ChainBroken, append, verify_all
 from training.day05.schema import allow_anchoring, allow_writing, create_tables
 from training.day05.trusted_keys import OVERLAP, TrustedKey, counts_at
 
 WRITER = "register_writer"
 ANCHORER = "register_anchorer"
+BUCKET = "school-anchors"
+KEEP_FOR = timedelta(days=1)
 
 
 def school_dsn() -> str:
@@ -89,17 +93,31 @@ def rotate_key() -> int:
     return 0
 
 
-def anchor(dsn: str, witness: Path | None, *, is_new: bool) -> int:
+def anchor(
+    dsn: str,
+    witness: Path | None,
+    store: LockedStore | None,
+    *,
+    is_new: bool,
+    is_new_store: bool,
+) -> int:
     signer = signer_from_environment()
     keys = public_keys_from_environment()
     elsewhere: list[Anchor] = [] if witness is None or is_new else read_witness(witness)
     if witness is not None and is_new and witness.exists():
         raise ValueError(f"{witness} exists already; use it with --witness")
+    if store is not None:
+        if is_new_store:
+            store.create()
+        else:
+            elsewhere += store.read()
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("SET ROLE register_anchorer")
         run = anchor_all(conn, signer, keys, elsewhere=elsewhere)
     if witness is not None:
         write_witness(witness, run.good)
+    if store is not None:
+        store.write(run.good)
     for made in run.made:
         print(f"{made.stream}: anchored at entry {made.seq}, {made.at}")
     for broken in run.refused.values():
@@ -109,13 +127,15 @@ def anchor(dsn: str, witness: Path | None, *, is_new: bool) -> int:
     return 1 if run.refused else 0
 
 
-def check(dsn: str, school_class: str | None, witness: Path | None) -> int:
+def check(dsn: str, school_class: str | None, witness: Path | None, *, with_store: bool) -> int:
     results: dict[str, Checked | ChainBroken] = {}
     problem = None
     with psycopg.connect(dsn, autocommit=True) as conn:
         try:
             keys = public_keys_from_environment()
             elsewhere = [] if witness is None else read_witness(witness)
+            if with_store:
+                elsewhere += store_from_environment(BUCKET, KEEP_FOR).read()
         except (ValueError, OSError) as error:
             problem = f"COULD NOT CHECK the anchors: {error}"
             for stream, head in verify_all(conn).items():
@@ -168,9 +188,13 @@ def main() -> int:
     where = anchoring.add_mutually_exclusive_group()
     where.add_argument("--witness", type=Path, metavar="FILE", help="also write to this file")
     where.add_argument("--new-witness", type=Path, metavar="FILE", help="begin such a file")
+    stores = anchoring.add_mutually_exclusive_group()
+    stores.add_argument("--store", action="store_true", help="also write to the object store")
+    stores.add_argument("--new-store", action="store_true", help="begin such a store")
     checking = commands.add_parser("verify", help="check one class, or all of them")
     checking.add_argument("school_class", nargs="?")
     checking.add_argument("--witness", type=Path, metavar="FILE", help="also use these anchors")
+    checking.add_argument("--store", action="store_true", help="also use the object store")
     exporting = commands.add_parser("export", help="write a file that others can check")
     exporting.add_argument("file", type=Path)
     options = parser.parse_args()
@@ -189,10 +213,17 @@ def main() -> int:
     if options.command == "export":
         return export(dsn, options.file)
     if options.command == "verify":
-        return check(dsn, options.school_class, options.witness)
+        return check(dsn, options.school_class, options.witness, with_store=options.store)
     try:
         is_new = options.new_witness is not None
-        return anchor(dsn, options.new_witness or options.witness, is_new=is_new)
+        uses_store = options.store or options.new_store
+        return anchor(
+            dsn,
+            options.new_witness or options.witness,
+            store_from_environment(BUCKET, KEEP_FOR) if uses_store else None,
+            is_new=is_new,
+            is_new_store=options.new_store,
+        )
     except (ValueError, OSError) as error:
         print(f"NOT ANCHORED: {error}")
         return 2

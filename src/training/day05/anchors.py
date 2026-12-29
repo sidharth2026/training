@@ -197,7 +197,7 @@ def anchor_all(
 
 
 def write_witness(path: Path, anchors: Iterable[Anchor]) -> None:
-    lines = list(dict.fromkeys(_line(anchor) for anchor in anchors))
+    lines = list(dict.fromkeys(anchor_line(anchor) for anchor in anchors))
     try:
         with _locked(path, os.O_RDWR | (os.O_CREAT if lines else 0), fcntl.LOCK_EX) as file:
             there = set(_undamaged_lines(file.read()))
@@ -221,7 +221,7 @@ def read_witness(path: Path) -> list[Anchor]:
         lines = _undamaged_lines(file.read())
     if not lines:
         raise ValueError(f"the witness {path} is empty")
-    return [_read_line(line) for line in lines]
+    return [read_anchor_line(line) for line in lines]
 
 
 def _statement(stream: str, seq: int, head_hash: bytes, at: str) -> JsonValue:
@@ -334,7 +334,7 @@ def _accepts_what_nobody_signed(key: Ed25519PublicKey) -> bool:
     return False
 
 
-def _line(anchor: Anchor) -> bytes:
+def anchor_line(anchor: Anchor) -> bytes:
     members: dict[str, JsonValue] = {
         "stream": anchor.stream,
         "seq": anchor.seq,
@@ -347,12 +347,12 @@ def _line(anchor: Anchor) -> bytes:
         line = canonical_json(members) + b"\n"
     except NotCanonicalisable as exc:
         raise ValueError("an anchor without canonical form cannot go to a witness") from exc
-    if _read_line(line) != anchor:
+    if read_anchor_line(line) != anchor:
         raise ValueError("this anchor cannot go to a witness")
     return line
 
 
-def _read_line(line: bytes) -> Anchor:
+def read_anchor_line(line: bytes) -> Anchor:
     try:
         members = json.loads(line)
         anchor = Anchor(
@@ -385,7 +385,7 @@ def _read_line(line: bytes) -> Anchor:
 def _undamaged_lines(content: bytes) -> list[bytes]:
     lines: list[bytes] = re.findall(rb"[^\n]*\n|[^\n]+", content)
     for line in lines:
-        _read_line(line)
+        read_anchor_line(line)
     return lines
 
 

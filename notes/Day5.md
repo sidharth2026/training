@@ -362,3 +362,59 @@ register was found.
 - 21 broken versions. Two got through at first: a forged signature under a key with a period, and a key that has
   not begun when the keys are changed. Both have a test now.
 - By hand: old key, change, new key, end of the old one, and a job that still had the old private key.
+
+## A5.7 · A lock nobody can lift
+
+`compose.store.yaml` runs SeaweedFS 4.59, an object store that speaks the S3 protocol, on this machine only.
+`src/training/day05/locked_store.py` writes each anchor to it as one object under a retention period. MinIO, the
+best known one, was not used: its free version is archived and gets no security updates.
+Tests in `tests/day05/test_locked_store.py`: 17 tests, 23 cases against the real store, written together with the
+code and not by a separate agent. Without the store they are skipped, and pytest says so.
+
+- `docker compose -f compose.store.yaml up -d --wait` starts it, `stop` stops it, `down -v` deletes it with
+  everything in it
+- `school anchor --new-store` once, as the administrator of the store, then `anchor --store` and `verify --store`
+
+### The two lock modes
+
+| | Governance | Compliance |
+| --- | --- | --- |
+| Deleting a locked version, as the job | refused | refused |
+| ... as the administrator, with the flag to bypass | **deleted** | refused |
+| Shortening the period, as the administrator | refused without the flag | refused with the flag too |
+| Meant for | protection against accidents | protection against your own administrator |
+
+**This uses compliance**, because the administrator is exactly the person an anchor protects against. The price:
+a mistake cannot be taken back either, before the period is over.
+
+### The lock is on a version, not on a name
+
+- "Delete" without a version works. The object seems to be gone, but the locked version is still there.
+- "Overwrite" works as well. Whoever asks for the object gets the new content.
+- So the check reads **every version**. The name of an object is the hash of its content, and a version that does not
+  fit its name is an alarm.
+
+### Who can still lift it?
+
+**Whoever runs the machine.** Inside the container, one request past the S3 door deleted an anchor that was locked for
+a day, and `down -v` deletes them all. On this laptop that is the same person as the database administrator. The lock is
+worth something only if somebody else runs the store: then both have to work together.
+
+Not tried: moving the clock of that machine forward. The store decides by its own clock whether a period is over.
+
+### Known limits
+
+- The period is one day in `school`, so that a training store can be emptied. A real one has to be longer than the
+  time in which a mark can be disputed. After it, an anchor can be deleted like any other object.
+- Every check reads every anchor with its own request: 500 took 2.3 seconds. The common root of A5.5 would
+  need one object for each run instead of one for each class.
+- Whoever has the password of the job can add objects that are no anchors. They hide nothing, but the check then says
+  "could not check" until somebody has looked.
+
+### Tried
+
+- The database administrator deleted the newest entry and all anchors in the table: `verify` alone was content,
+  `verify --store` said that entry 4 is missing, and the job refused to sign.
+- 14 broken versions. One got through at first: a new store without locking. It has a test now.
+- 500 anchors with a period of five seconds: the store refused the later ones, because the end was worked out once
+  for the whole run. It now is for each anchor.
