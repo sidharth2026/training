@@ -310,3 +310,55 @@ evidence.
 - Five writers saved 3,346 marks while 19 common signatures were made: 570 receipts, no false alarm.
 - 24 broken versions. Two got through at first: the exact bytes that are signed, and a signed receipt about
   entry 0. Both have a test now.
+
+## A5.6 · Changing the key
+
+`src/training/day05/trusted_keys.py`: a public key can have a period in which its signatures count. The check, the
+job and the receipts of A5.5 all follow it. Tests in `tests/day05/test_rotation.py`: 16 tests, 39 cases, written
+together with the code and not by a separate agent.
+
+In the environment, a period stands behind its key, and either end can be left out:
+`ANCHOR_PUBLIC_KEYS=<old key>@/2026-12-20T00:00:00Z,<new key>@2026-12-20T00:00:00Z/`. The begin belongs to the
+period, the end does not.
+
+### How to change the key
+
+1. `eval "$(uv run python -m training.day05.school rotate-key)"` makes a new pair, keeps the old public key and
+   gives it an end in one hour. The public keys also have to reach every checker.
+2. Run `anchor` once. It signs every class with new entries.
+3. Run it again after the old key has ended. It also signs the classes without new entries.
+4. The old public key stays for ever, because the old anchors still have to be checked.
+
+### What a period does, and what it does not
+
+| Who signs with the old key after its end | Found? |
+| --- | --- |
+| A job that was forgotten | Yes. It is refused before it stores anything |
+| Somebody who writes today's date | Yes |
+| **A thief who writes an earlier date** | **No.** The time in an anchor is what its signer claims |
+
+So a leaked key is not made harmless by an end. What helps is an anchor that the thief cannot change: one that
+reached the witness before the leak, or one by the new key that is kept there. With the witness, the rewritten
+register was found.
+
+### What came up on the way
+
+- **A class without new entries would rely on the old key for ever.** The job signs such a class once more when
+  its key has ended. Until then `verify` says "but only by a key that has ended".
+- **An anchor outside its period cannot be taken back.** The table does not allow it to be deleted, so the class
+  would be reported as broken from then on. The job checks its own anchor before it stores it.
+- **The old key ends an hour later, not at once.** Otherwise an anchor made in the same second, or by a run that
+  is still going on, would be a false alarm.
+
+### Known limits
+
+- The two verifiers of A5.4 do not know periods, because the page says that a checker does not judge the time.
+  They take every key that they are given with `--key`, one option for each, without the period. Periods would
+  be version 2 of the format.
+- Whoever sets the end before the last anchor of the old key gets an alarm for every class it signed after that.
+
+### Tried
+
+- 21 broken versions. Two got through at first: a forged signature under a key with a period, and a key that has
+  not begun when the keys are changed. Both have a test now.
+- By hand: old key, change, new key, end of the old one, and a job that still had the old private key.

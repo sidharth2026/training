@@ -6,14 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
 from training.day02.transactions import Conn
 from training.day05.anchors import Checked, Signer, in_utc, message_for, utc_now
 from training.day05.canonical import JsonValue, NotCanonicalisable, canonical_json
 from training.day05.merkle import inclusion_proof, merkle_root, root_from_proof
 from training.day05.register import ChainBroken, Head, UnknownStream, streams_in, verify
+from training.day05.trusted_keys import PublicKeys, signature_problem
 
 PURPOSE: Final = b"root"
 SALT_BYTES: Final = 16
@@ -51,7 +49,7 @@ class RootRun:
 def anchor_together(
     conn: Conn,
     signer: Signer,
-    keys: Mapping[str, Ed25519PublicKey],
+    keys: PublicKeys,
     earlier: Iterable[Receipt],
     *,
     clock: Callable[[], datetime] = utc_now,
@@ -70,7 +68,11 @@ def anchor_together(
             refused[stream] = broken
         except UnknownStream:
             refused[stream] = ChainBroken(stream, 1, "removed while the check was running")
-    return RootRun(sign_together(signer, heads, clock()) if heads else {}, refused)
+    signed = sign_together(signer, heads, clock()) if heads else {}
+    for receipt in signed.values():
+        if problem := problem_with(receipt, keys):
+            raise ValueError(f"nothing is signed: {problem}")
+    return RootRun(signed, refused)
 
 
 def sign_together(signer: Signer, heads: Mapping[str, Head], at: datetime) -> dict[str, Receipt]:
@@ -88,7 +90,7 @@ def sign_together(signer: Signer, heads: Mapping[str, Head], at: datetime) -> di
 
 
 def verify_with_receipts(
-    conn: Conn, stream: str, receipts: Iterable[Receipt], keys: Mapping[str, Ed25519PublicKey]
+    conn: Conn, stream: str, receipts: Iterable[Receipt], keys: PublicKeys
 ) -> Checked:
     known: dict[int, bytes] = {}
     for receipt in receipts:
@@ -102,7 +104,7 @@ def verify_with_receipts(
     return Checked(verify(conn, stream, known=known), max(known, default=0))
 
 
-def problem_with(receipt: Receipt, keys: Mapping[str, Ed25519PublicKey]) -> str | None:
+def problem_with(receipt: Receipt, keys: PublicKeys) -> str | None:
     signed = receipt.signed
     key = keys.get(signed.key_id)
     if key is None:
@@ -111,11 +113,14 @@ def problem_with(receipt: Receipt, keys: Mapping[str, Ed25519PublicKey]) -> str 
         return "its receipt is about an entry that cannot exist"
     try:
         statement = _statement(signed.size, signed.root, signed.at)
-        key.verify(signed.signature, message_for(PURPOSE, statement))
+        message = message_for(PURPOSE, statement)
         leaf = _leaf(receipt.stream, receipt.head, receipt.salt)
-        root = root_from_proof(leaf, receipt.index, signed.size, receipt.proof)
-    except (InvalidSignature, NotCanonicalisable):
+    except NotCanonicalisable:
         return "its receipt has a signature that does not fit"
+    if problem := signature_problem(key, signed.at, signed.signature, message):
+        return f"its receipt {problem}"
+    try:
+        root = root_from_proof(leaf, receipt.index, signed.size, receipt.proof)
     except (IndexError, ValueError):
         return "its receipt has a proof that cannot belong to this place"
     return None if root == signed.root else "its receipt does not lead to the signed root"

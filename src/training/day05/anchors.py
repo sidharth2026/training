@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,6 +28,15 @@ from training.day05.register import (
     streams_in,
     verify,
 )
+from training.day05.trusted_keys import (
+    TIME,
+    PublicKey,
+    PublicKeys,
+    TrustedKey,
+    counts_at,
+    read_time,
+    signature_problem,
+)
 
 PURPOSE: Final = b"anchor"
 PRIVATE_KEY: Final = "ANCHOR_PRIVATE_KEY"
@@ -37,9 +46,10 @@ SIGNATURE_BYTES: Final = 64
 SIGNATURE_NOBODY_MADE: Final = b"\x01" + bytes(SIGNATURE_BYTES - 1)
 
 _ONE_KEY = re.compile(r"[0-9a-fA-F]{64}")
-_KEYS = re.compile(r"[0-9a-fA-F]{64}(,[0-9a-fA-F]{64})*")
+_KEY_AND_PERIOD = rf"[0-9a-fA-F]{{64}}(@({TIME})?/({TIME})?)?"
+_KEYS = re.compile(rf"{_KEY_AND_PERIOD}(,{_KEY_AND_PERIOD})*")
 _KEY_ID = re.compile(r"[0-9a-f]{16}")
-_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_TIME = re.compile(TIME)
 
 READ_ANCHORS: Final = """
 SELECT stream, seq, head_hash, at, key_id, signature FROM register_anchors ORDER BY anchor_id
@@ -69,6 +79,7 @@ class AnchorRejected(ChainBroken):
 class Checked:
     head: Head
     anchored: int
+    relies_on_a_retired_key: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,15 +133,18 @@ def signer_from_environment() -> Signer:
     return Signer(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ[PRIVATE_KEY])))
 
 
-def public_keys_from_environment() -> dict[str, Ed25519PublicKey]:
+def public_keys_from_environment() -> dict[str, PublicKey]:
     if not _environment_matches(PUBLIC_KEYS, _KEYS):
         raise ValueError(f"{PUBLIC_KEYS} must be set to keys of 64 hex digits, with commas between")
-    keys = {}
+    keys: dict[str, PublicKey] = {}
     for text in os.environ[PUBLIC_KEYS].split(","):
-        key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(text))
-        if _accepts_what_nobody_signed(key):
+        digits, _, period = text.partition("@")
+        public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(digits))
+        if _accepts_what_nobody_signed(public_key):
             raise ValueError(f"{PUBLIC_KEYS} has a key that accepts signatures nobody made")
-        keys[key_id_of(key)] = key
+        key = _with_period(public_key, period) if period else public_key
+        if keys.setdefault(key_id_of(public_key), key) != key:
+            raise ValueError(f"{PUBLIC_KEYS} has a key with two different periods")
     return keys
 
 
@@ -142,20 +156,24 @@ def anchors_in(conn: Conn) -> list[Anchor]:
     return run_with_retry(conn, work, isolation="REPEATABLE READ")
 
 
-def check_all(
-    conn: Conn, anchors: Iterable[Anchor], keys: Mapping[str, Ed25519PublicKey]
-) -> dict[str, Checked | ChainBroken]:
-    return {stream: result for stream, result, _ in _check_each(conn, anchors, keys)}
-
-
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def check_all(
+    conn: Conn,
+    anchors: Iterable[Anchor],
+    keys: PublicKeys,
+    *,
+    clock: Callable[[], datetime] = utc_now,
+) -> dict[str, Checked | ChainBroken]:
+    return {stream: result for stream, result, _ in _check_each(conn, anchors, keys, clock)}
 
 
 def anchor_all(
     conn: Conn,
     signer: Signer,
-    keys: Mapping[str, Ed25519PublicKey],
+    keys: PublicKeys,
     *,
     clock: Callable[[], datetime] = utc_now,
     elsewhere: Iterable[Anchor] = (),
@@ -163,13 +181,15 @@ def anchor_all(
     if signer.key_id not in keys:
         raise ValueError(f"the key {signer.key_id} is not among the public keys")
     run = AnchorRun([], [], {})
-    for stream, result, anchors in _check_each(conn, [*anchors_in(conn), *elsewhere], keys):
+    for stream, result, anchors in _check_each(conn, [*anchors_in(conn), *elsewhere], keys, clock):
         if isinstance(result, ChainBroken):
             run.refused[stream] = result
             continue
         run.good.extend(anchors)
-        if result.head.seq > result.anchored:
+        if result.head.seq > result.anchored or result.relies_on_a_retired_key:
             anchor = signer.sign(stream, result.head, clock())
+            if problem := _problem_with(anchor, keys):
+                raise ValueError(f"{stream} is not anchored: {problem}")
             _store(conn, anchor)
             run.made.append(anchor)
             run.good.append(anchor)
@@ -208,7 +228,7 @@ def _statement(stream: str, seq: int, head_hash: bytes, at: str) -> JsonValue:
     return {"stream": stream, "seq": seq, "head": head_hash.hex(), "at": at}
 
 
-def _problem_with(anchor: Anchor, keys: Mapping[str, Ed25519PublicKey]) -> str | None:
+def _problem_with(anchor: Anchor, keys: PublicKeys) -> str | None:
     key = keys.get(anchor.key_id)
     if key is None:
         return "its anchor is signed with a key that is not known"
@@ -216,15 +236,14 @@ def _problem_with(anchor: Anchor, keys: Mapping[str, Ed25519PublicKey]) -> str |
         return "its anchor is about an entry that cannot exist"
     try:
         statement = _statement(anchor.stream, anchor.seq, anchor.head_hash, anchor.at)
-        key.verify(anchor.signature, message_for(PURPOSE, statement))
-    except (InvalidSignature, NotCanonicalisable):
+        message = message_for(PURPOSE, statement)
+    except NotCanonicalisable:
         return "its anchor has a signature that does not fit"
-    return None
+    problem = signature_problem(key, anchor.at, anchor.signature, message)
+    return problem and f"its anchor {problem}"
 
 
-def _heads_from(
-    stream: str, anchors: list[Anchor], keys: Mapping[str, Ed25519PublicKey]
-) -> dict[int, bytes]:
+def _heads_from(stream: str, anchors: list[Anchor], keys: PublicKeys) -> dict[int, bytes]:
     known: dict[int, bytes] = {}
     problems: dict[int, str] = {}
     for anchor in anchors:
@@ -239,7 +258,10 @@ def _heads_from(
 
 
 def _check_each(
-    conn: Conn, anchors: Iterable[Anchor], keys: Mapping[str, Ed25519PublicKey]
+    conn: Conn,
+    anchors: Iterable[Anchor],
+    keys: PublicKeys,
+    clock: Callable[[], datetime],
 ) -> Iterator[tuple[str, Checked | ChainBroken, list[Anchor]]]:
     by_stream: dict[str, list[Anchor]] = {stream: [] for stream in streams_in(conn)}
     for anchor in dict.fromkeys(anchors):
@@ -253,7 +275,31 @@ def _check_each(
         except UnknownStream:
             yield stream, ChainBroken(stream, 1, "removed while the check was running"), theirs
         else:
-            yield stream, Checked(head, max(known, default=0)), theirs
+            anchored = max(known, default=0)
+            yield (
+                stream,
+                Checked(head, anchored, _is_retired(theirs, anchored, keys, clock)),
+                theirs,
+            )
+
+
+def _is_retired(
+    anchors: list[Anchor], seq: int, keys: PublicKeys, clock: Callable[[], datetime]
+) -> bool:
+    signed_by = [keys[anchor.key_id] for anchor in anchors if anchor.seq == seq]
+    return bool(signed_by) and not any(counts_at(key, clock()) for key in signed_by)
+
+
+def _with_period(public_key: Ed25519PublicKey, period: str) -> TrustedKey:
+    first, _, last = period.partition("/")
+    try:
+        return TrustedKey(
+            public_key,
+            read_time(first) if first else None,
+            read_time(last) if last else None,
+        )
+    except ValueError as error:
+        raise ValueError(f"{PUBLIC_KEYS} has a period that cannot be: {error}") from None
 
 
 def _store(conn: Conn, anchor: Anchor) -> None:

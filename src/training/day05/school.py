@@ -1,4 +1,4 @@
-"""A5.2 to A5.4 · The register by hand: uv run python -m training.day05.school --help"""
+"""A5.2 to A5.6 · The register by hand: uv run python -m training.day05.school --help"""
 
 import argparse
 import os
@@ -18,15 +18,18 @@ from training.day05.anchors import (
     anchor_all,
     anchors_in,
     check_all,
+    in_utc,
     public_keys_from_environment,
     read_witness,
     signer_from_environment,
+    utc_now,
     write_witness,
 )
 from training.day05.canonical import normalise_text
 from training.day05.export import CannotExport, export_to_file
 from training.day05.register import ChainBroken, append, verify_all
 from training.day05.schema import allow_anchoring, allow_writing, create_tables
+from training.day05.trusted_keys import OVERLAP, TrustedKey, counts_at
 
 WRITER = "register_writer"
 ANCHORER = "register_anchorer"
@@ -66,6 +69,23 @@ def new_key() -> int:
     key = Ed25519PrivateKey.generate()
     print(f"export {PRIVATE_KEY}={key.private_bytes_raw().hex()}")
     print(f"export {PUBLIC_KEYS}={key.public_key().public_bytes_raw().hex()}")
+    return 0
+
+
+def rotate_key() -> int:
+    now = utc_now()
+    listed = []
+    for key in public_keys_from_environment().values():
+        first = key.valid_from if isinstance(key, TrustedKey) else None
+        last = key.valid_until if isinstance(key, TrustedKey) else None
+        if counts_at(key, now):
+            last = min(last or now + OVERLAP, now + OVERLAP)
+        period = f"{in_utc(first) if first else ''}/{in_utc(last) if last else ''}"
+        listed.append(f"{key.public_bytes_raw().hex()}@{period}")
+    new = Ed25519PrivateKey.generate()
+    listed.append(f"{new.public_key().public_bytes_raw().hex()}@{in_utc(now)}/")
+    print(f"export {PRIVATE_KEY}={new.private_bytes_raw().hex()}")
+    print(f"export {PUBLIC_KEYS}={','.join(listed)}")
     return 0
 
 
@@ -109,8 +129,10 @@ def check(dsn: str, school_class: str | None, witness: Path | None) -> int:
         if isinstance(found, ChainBroken):
             print(f"BROKEN: {found}")
         elif problem is None:
+            note = ", but only by a key that has ended" if found.relies_on_a_retired_key else ""
             print(
-                f"{stream}: verified, {found.head.seq} entries, {found.anchored} of them anchored"
+                f"{stream}: verified, {found.head.seq} entries,"
+                f" {found.anchored} of them anchored{note}"
             )
         else:
             print(f"{stream}: consistent with itself, {found.head.seq} entries")
@@ -141,6 +163,7 @@ def main() -> int:
     adding.add_argument("student")
     adding.add_argument("marks", type=int)
     commands.add_parser("new-key", help="print a new pair of keys, and store nothing")
+    commands.add_parser("rotate-key", help="print a new pair, and an end for the old keys")
     anchoring = commands.add_parser("anchor", help="sign where every class stands")
     where = anchoring.add_mutually_exclusive_group()
     where.add_argument("--witness", type=Path, metavar="FILE", help="also write to this file")
@@ -153,6 +176,12 @@ def main() -> int:
     options = parser.parse_args()
     if options.command == "new-key":
         return new_key()
+    if options.command == "rotate-key":
+        try:
+            return rotate_key()
+        except ValueError as error:
+            print(f"NOT CHANGED: {error}", file=sys.stderr)
+            return 2
     dsn = school_dsn()
     prepare_database(dsn)
     if options.command == "append":
