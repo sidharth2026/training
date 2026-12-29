@@ -1,9 +1,10 @@
-"""A5.2 · A register of entries that vouch for each other."""
+"""A5.2 and A5.3 · A register of entries that vouch for each other."""
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
 from training.day02.transactions import Conn, run_with_retry
@@ -11,6 +12,7 @@ from training.day05.canonical import JsonValue, NotCanonicalisable, canonical_js
 
 GENESIS: Final = bytes(32)
 ROWS_AT_A_TIME: Final = 1000
+NOTHING_KNOWN: Final[Mapping[int, bytes]] = MappingProxyType({})
 
 USE_OUR_OWN_TABLES: Final = """
 SELECT set_config('search_path', quote_ident(current_schema()) || ', pg_temp', true)
@@ -100,8 +102,13 @@ def append(conn: Conn, stream: str, payload: JsonValue) -> Head:
     return run_with_retry(conn, work, isolation="READ COMMITTED")
 
 
-def verify(conn: Conn, stream: str) -> Head:
+def verify(conn: Conn, stream: str, *, known: Mapping[int, bytes] = NOTHING_KNOWN) -> Head:
+    last_known = max(known, default=0)
+    if any(seq < 1 for seq in known):
+        raise ValueError("the numbers of known entries begin at 1")
     if not _can_be_stored(stream):
+        if known:
+            raise ChainBroken(stream, 1, f"{last_known} entries are known, there are none")
         raise UnknownStream(f"nothing can be stored for {stream!a}")
 
     def work(conn: Conn) -> Head:
@@ -109,6 +116,16 @@ def verify(conn: Conn, stream: str) -> Head:
         computed = Head(0, GENESIS)
         for entry in _entries(conn, stream):
             computed = _follow(stream, computed, entry)
+            if known.get(computed.seq, computed.entry_hash) != computed.entry_hash:
+                raise ChainBroken(
+                    stream, computed.seq, "is not the entry that is known from before"
+                )
+        if computed.seq < last_known:
+            raise ChainBroken(
+                stream,
+                computed.seq + 1,
+                f"{last_known} entries are known from before, there are {computed.seq}",
+            )
         head = _head(conn, FIND_HEAD, stream)
         if head is None and computed.seq == 0:
             raise UnknownStream(f"nothing is stored for {stream!a}")
@@ -118,13 +135,17 @@ def verify(conn: Conn, stream: str) -> Head:
     return run_with_retry(conn, work, isolation="REPEATABLE READ")
 
 
-def verify_all(conn: Conn) -> dict[str, Head | ChainBroken]:
-    def find_streams(conn: Conn) -> list[str]:
+def streams_in(conn: Conn) -> list[str]:
+    def work(conn: Conn) -> list[str]:
         conn.execute(USE_OUR_OWN_TABLES)
         return [stream for (stream,) in conn.execute(FIND_STREAMS)]
 
+    return run_with_retry(conn, work, isolation="REPEATABLE READ")
+
+
+def verify_all(conn: Conn) -> dict[str, Head | ChainBroken]:
     results: dict[str, Head | ChainBroken] = {}
-    for stream in run_with_retry(conn, find_streams, isolation="REPEATABLE READ"):
+    for stream in streams_in(conn):
         try:
             results[stream] = verify(conn, stream)
         except ChainBroken as broken:

@@ -74,7 +74,7 @@ By hand:
 | The rights of the writing role | A stolen password or a careless script changing an entry | An administrator |
 | The chain | An entry that was changed, moved or removed | A rewrite of everything after it |
 | The table of heads | A clumsy deletion of the newest entries | Somebody who changes that table too |
-| Anchors | comes in A5.3 | |
+| Anchors (A5.3) | A rewrite, a cut-off end or a missing class, up to the newest anchor | Somebody who removes every anchor about it, everywhere |
 
 ### Playing the administrator who wants one mark changed
 
@@ -116,3 +116,78 @@ anchor that was verified before instead of from entry 1.
 
 - 14 broken versions of the code: the tests caught all of them.
 - Nine writers and three checkers at once: 1,150 appends, 110 checks of everything, no false alarm.
+
+## A5.3 · Anchors
+
+`src/training/day05/anchors.py`. An anchor is a signed note: "class-7b had 20 entries and this head at
+10:00". Tests in `tests/day05/test_anchors.py`: 55 tests, 207 cases, written from the brief by a separate
+agent. By hand:
+
+- `eval "$(uv run python -m training.day05.school new-key)"` puts a new pair of keys into this terminal only
+- `uv run python -m training.day05.school anchor --new-witness ~/witness.jsonl`, later with `--witness`
+- `uv run python -m training.day05.school verify --witness ~/witness.jsonl`
+
+### The exposure window
+
+**It is the interval of the job.** Entries after the newest anchor are protected only by the chain, which
+means not against a rewrite. With a run every ten minutes, the marks of the last ten minutes can be
+changed unnoticed. `verify` says how many: "verified, 23 entries, 20 of them anchored".
+
+### Who must work together to change an anchored mark unnoticed?
+
+| Where the anchors are | Who can do it |
+| --- | --- |
+| Only in the table | The administrator of the database, alone: they delete the anchors too |
+| Also in a witness file | The administrator of the database **and** whoever can write that file |
+| Either, if they have the private key | Whoever has the key and can write to every place with anchors |
+
+On one laptop the first two are the same person. The file stands for a place with other administrators:
+another server, an auditor, or paper.
+
+### The reviewer's list
+
+| What was done | Table only | With the witness |
+| --- | --- | --- |
+| One mark changed | found | found |
+| Changed, and everything after it rebuilt | found | found |
+| The newest entries deleted | found | found |
+| ... and the newest anchor too | **not found** | found |
+| Everything rebuilt, all anchors signed with their own key | found | found |
+| ... and *our* public key replaced by theirs | **not found** | found |
+| A whole class deleted | found | found |
+| ... and its anchors too | **not found** | found |
+
+### Where are the keys?
+
+- The private key is in the environment of the job, and nowhere else. Whoever can read the environment of
+  that process can read it: the user it runs as, and root. In production it belongs into a key service that
+  signs but does not hand it out.
+- The public key comes from the environment of the *checker*, never from the database. Otherwise whoever
+  rewrites the register brings their own along.
+- Searched for in errors, tracebacks with local variables, `repr`, logs, the witness, the tables, a dump of
+  the schema and all files of the repository: not found.
+
+### What came up on the way
+
+- **A job that signs whatever the head says also signs a rewritten register.** So it checks a class against
+  all earlier anchors first, and signs only the head that it computed itself.
+- **A bad anchor is an alarm and is never skipped.** Otherwise damaging an anchor would be as good as
+  deleting it.
+- **A crash between the table and the witness** would have lost an anchor from the witness for good. Every
+  run now fills in what the file does not have.
+- **64 zeros as a public key accept forged signatures.** Keys that accept a signature nobody made are
+  refused.
+- **Without the public key the check says "could not check"**, and ends with 2 instead of 0.
+
+### Known limits
+
+- One key serves one register. If a test register uses the same key, a class can be replaced by the class of
+  the same name from there.
+- An alarm has no end. After an old backup was restored, a person has to look at it.
+- The check trusts what the database answers. A view in place of a table can answer the checker differently
+  from everybody else.
+
+### Tried
+
+- 14 broken versions of the code: the tests caught all of them.
+- Six writers, three jobs and three checkers at once: no false alarm, and every anchor once in the witness.

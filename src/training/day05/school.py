@@ -1,24 +1,34 @@
-"""A5.2 · The register by hand: uv run python -m training.day05.school append|verify ..."""
+"""A5.2 and A5.3 · The register by hand: uv run python -m training.day05.school --help"""
 
 import argparse
 import os
 import sys
+from pathlib import Path
 
 import psycopg
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from training.day05.canonical import normalise_text
-from training.day05.register import (
-    ChainBroken,
-    Head,
-    UnknownStream,
-    append,
-    verify,
-    verify_all,
+from training.day05.anchors import (
+    PRIVATE_KEY,
+    PUBLIC_KEYS,
+    Anchor,
+    Checked,
+    anchor_all,
+    anchors_in,
+    check_all,
+    public_keys_from_environment,
+    read_witness,
+    signer_from_environment,
+    write_witness,
 )
-from training.day05.schema import allow_writing, create_tables
+from training.day05.canonical import normalise_text
+from training.day05.register import ChainBroken, append, verify_all
+from training.day05.schema import allow_anchoring, allow_writing, create_tables
 
 WRITER = "register_writer"
+ANCHORER = "register_anchorer"
 
 
 def school_dsn() -> str:
@@ -29,9 +39,12 @@ def prepare_database(dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
         conn.execute("CREATE SCHEMA IF NOT EXISTS school")
         create_tables(conn)
-        if conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (WRITER,)).fetchone() is None:
-            conn.execute("CREATE ROLE register_writer NOLOGIN")
+        for role in (WRITER, ANCHORER):
+            known = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
+            if known is None:
+                conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
         allow_writing(conn, WRITER)
+        allow_anchoring(conn, ANCHORER)
 
 
 def add_mark(dsn: str, school_class: str, student: str, marks: int) -> int:
@@ -48,29 +61,64 @@ def add_mark(dsn: str, school_class: str, student: str, marks: int) -> int:
     return 0
 
 
-def check(dsn: str, school_class: str | None) -> int:
-    results: dict[str, Head | ChainBroken] = {}
+def new_key() -> int:
+    key = Ed25519PrivateKey.generate()
+    print(f"export {PRIVATE_KEY}={key.private_bytes_raw().hex()}")
+    print(f"export {PUBLIC_KEYS}={key.public_key().public_bytes_raw().hex()}")
+    return 0
+
+
+def anchor(dsn: str, witness: Path | None, *, is_new: bool) -> int:
+    signer = signer_from_environment()
+    keys = public_keys_from_environment()
+    elsewhere: list[Anchor] = [] if witness is None or is_new else read_witness(witness)
+    if witness is not None and is_new and witness.exists():
+        raise ValueError(f"{witness} exists already; use it with --witness")
     with psycopg.connect(dsn, autocommit=True) as conn:
-        if school_class is None:
-            results = verify_all(conn)
+        conn.execute("SET ROLE register_anchorer")
+        run = anchor_all(conn, signer, keys, elsewhere=elsewhere)
+    if witness is not None:
+        write_witness(witness, run.good)
+    for made in run.made:
+        print(f"{made.stream}: anchored at entry {made.seq}, {made.at}")
+    for broken in run.refused.values():
+        print(f"NOT ANCHORED, BROKEN: {broken}")
+    if not run.made and not run.refused:
+        print("nothing new to anchor")
+    return 1 if run.refused else 0
+
+
+def check(dsn: str, school_class: str | None, witness: Path | None) -> int:
+    results: dict[str, Checked | ChainBroken] = {}
+    problem = None
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        try:
+            keys = public_keys_from_environment()
+            elsewhere = [] if witness is None else read_witness(witness)
+        except (ValueError, OSError) as error:
+            problem = f"COULD NOT CHECK the anchors: {error}"
+            for stream, head in verify_all(conn).items():
+                results[stream] = head if isinstance(head, ChainBroken) else Checked(head, 0)
         else:
-            stream = str(normalise_text(school_class))
-            try:
-                results[stream] = verify(conn, stream)
-            except ChainBroken as broken:
-                results[stream] = broken
-            except UnknownStream:
-                pass
-    if not results:
-        print("nothing to check")
+            results = check_all(conn, [*anchors_in(conn), *elsewhere], keys)
+    if school_class is not None:
+        wanted = str(normalise_text(school_class))
+        results = {stream: found for stream, found in results.items() if stream == wanted}
+    for stream, found in results.items():
+        if isinstance(found, ChainBroken):
+            print(f"BROKEN: {found}")
+        elif problem is None:
+            print(
+                f"{stream}: verified, {found.head.seq} entries, {found.anchored} of them anchored"
+            )
+        else:
+            print(f"{stream}: consistent with itself, {found.head.seq} entries")
+    if any(isinstance(found, ChainBroken) for found in results.values()):
+        return 1
+    if problem is not None or not results:
+        print(problem or "nothing to check")
         return 2
-    for stream, result in results.items():
-        match result:
-            case Head(seq, entry_hash):
-                print(f"{stream}: verified, {seq} entries, head {entry_hash.hex()}")
-            case ChainBroken():
-                print(f"BROKEN: {result}")
-    return 1 if any(isinstance(result, ChainBroken) for result in results.values()) else 0
+    return 0
 
 
 def main() -> int:
@@ -80,14 +128,29 @@ def main() -> int:
     adding.add_argument("school_class")
     adding.add_argument("student")
     adding.add_argument("marks", type=int)
+    commands.add_parser("new-key", help="print a new pair of keys, and store nothing")
+    anchoring = commands.add_parser("anchor", help="sign where every class stands")
+    where = anchoring.add_mutually_exclusive_group()
+    where.add_argument("--witness", type=Path, metavar="FILE", help="also write to this file")
+    where.add_argument("--new-witness", type=Path, metavar="FILE", help="begin such a file")
     checking = commands.add_parser("verify", help="check one class, or all of them")
     checking.add_argument("school_class", nargs="?")
+    checking.add_argument("--witness", type=Path, metavar="FILE", help="also use these anchors")
     options = parser.parse_args()
+    if options.command == "new-key":
+        return new_key()
     dsn = school_dsn()
     prepare_database(dsn)
     if options.command == "append":
         return add_mark(dsn, options.school_class, options.student, options.marks)
-    return check(dsn, options.school_class)
+    if options.command == "verify":
+        return check(dsn, options.school_class, options.witness)
+    try:
+        is_new = options.new_witness is not None
+        return anchor(dsn, options.new_witness or options.witness, is_new=is_new)
+    except (ValueError, OSError) as error:
+        print(f"NOT ANCHORED: {error}")
+        return 2
 
 
 if __name__ == "__main__":
