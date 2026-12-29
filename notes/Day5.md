@@ -57,3 +57,62 @@ agree, use the standard itself and its published test vectors.
 
 A key that appears twice in a JSON *text* cannot be seen here. Python's parser drops one before this code
 gets the value. Whoever reads JSON from outside has to refuse it: the checker in A5.4.
+
+## A5.2 · The register in PostgreSQL
+
+`append`, `verify` and `verify_all` in `src/training/day05/register.py`, tables and rights in `schema.py`.
+Tests in `tests/day05/test_register.py`: 45 tests, 183 cases, written from the brief by a separate agent.
+By hand:
+
+- `uv run python -m training.day05.school append class-7b s3 41`
+- `uv run python -m training.day05.school verify`
+
+### What each layer does
+
+| Layer | Stops or shows | Does not stop |
+| --- | --- | --- |
+| The rights of the writing role | A stolen password or a careless script changing an entry | An administrator |
+| The chain | An entry that was changed, moved or removed | A rewrite of everything after it |
+| The table of heads | A clumsy deletion of the newest entries | Somebody who changes that table too |
+| Anchors | comes in A5.3 | |
+
+### Playing the administrator who wants one mark changed
+
+| What was done | What `verify` says |
+| --- | --- |
+| Changed the mark in entry 2 | `class-7b, entry 2: content does not match its recorded hash` |
+| Changed it and recomputed its hash | Entry 3 does not follow from the entry before |
+| Deleted the newest entry | `class-7b, entry 4: the head knows 4 entries, there are 3` |
+| Deleted it and set the head back | **Verified, 3 entries** |
+| Rewrote everything from entry 3 on, and the head | **Verified** |
+| Removed the whole class and its head | **Unknown class, and `verify_all` does not miss it** |
+
+The last three are the limit of a chain: each leaves a register that is consistent with itself. Three
+tests marked `demonstration` show them.
+
+### Where this differs from the handbook
+
+- **The name of the class is part of the hash.** With the handbook's hash, the registers of two classes
+  could be swapped and both still verified.
+- **`append` refuses to build on a head that does not fit.** Otherwise the next honest mark would be the
+  one that looks wrong.
+- **`verify` never says "verified" about nothing**, and never stops with another error because of what is
+  stored. A mark changed to 41.5 crashed the handbook's version, and so would a number of 5,000 digits.
+- **The code always uses the real tables.** PostgreSQL lets everybody create temporary tables, and looks at
+  those first.
+
+### What a stolen password of the writing role can still do
+
+Add false entries, raise a false alarm about a class, or stop appends to it. It cannot change an old entry:
+25 attempts, all refused by PostgreSQL.
+
+### How long does it take?
+
+A million entries: 39 seconds, and no more memory than for a few. Ten million: about 7 minutes. To make
+it faster: check the classes at the same time, because they do not depend on each other, and start from an
+anchor that was verified before instead of from entry 1.
+
+### Tried
+
+- 14 broken versions of the code: the tests caught all of them.
+- Nine writers and three checkers at once: 1,150 appends, 110 checks of everything, no false alarm.
