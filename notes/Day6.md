@@ -60,3 +60,40 @@ of the traceback, which error trackers save.
 - 336,159 log lines without any part of a token in them. A token of 50 million characters is refused in half a
   millisecond.
 - 23 broken versions of the code: the tests caught all of them.
+
+## A6.2 · The attack suite
+
+`tests/day06/test_attacks.py` has 15 attacks. `tests/day06/weakened.py` is a copy of `verify` with 14 holes that can be
+opened one at a time. Written directly, without a separate agent: the exercise is itself a set of tests.
+
+- `uv run pytest tests/day06/test_attacks.py -q` runs them against the real `verify`: all are refused
+- `WEAKENED=1 uv run pytest tests/day06/test_attacks.py -k test_the_attack_is_refused -q --tb=no` runs the same tests
+  against the weakened copy: all 15 fail
+
+| Row in 6.6 | Attacks | The hole that lets it in |
+| --- | --- | --- |
+| `alg: none` | no signature at all | "none" needs no signature |
+| Algorithm confusion | HS256 with the public key as the secret, raw and as a PEM file | the header picks the algorithm |
+| Key injection | a `jwk` in the header; `kid` as `../uploads/holiday.jpg`; `kid` as `' UNION SELECT ...` | the token picks the key |
+| Claims read before verification | a forged token for another audience | the claims are looked at first |
+| Wrong audience, no expiry | a genuine token for the newsletter; one without `exp` | the claim is not compared, or may be missing |
+| Added by the exercise | no `aud`; `exp` as text; signed by a stranger under a known `kid` | |
+| Added here | another issuer; expired; another spelling of a used token | |
+
+**Not here:** substitution and replay. A signature cannot find either of them. They need the request hash and the row in
+the database, in A6.3.
+
+### How do we know that the tests can fail?
+
+- Each attack gets through the hole that it is made for, and the copy then returns the claims of that token. Only "claims
+  read first" shows in the log instead.
+- Each attack finds one kind of mistake. The one exception is a copy that overlooks wrong signatures: two attacks see it.
+- The copy without a hole gives the same answer and the same log line as the real `verify`, also for changed tokens.
+- 11 holes opened in the real `verify` instead of the copy: the suite found all of them.
+
+### What came up on the way
+
+- **"Claims read first" cannot be seen from outside.** The token is refused either way. Only the reason in the log shows
+  it: "another audience" instead of "signature does not verify".
+- **PyJWT accepts an expiry written as text**, also with every option set. It turns it into a number and compares it, so
+  nothing gets in. Here it is refused.
