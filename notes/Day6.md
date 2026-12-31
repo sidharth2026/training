@@ -97,3 +97,67 @@ the database, in A6.3.
   it: "another audience" instead of "signature does not verify".
 - **PyJWT accepts an expiry written as text**, also with every option set. It turns it into a number and compares it, so
   nothing gets in. Here it is refused.
+
+## A6.3 · The approval service
+
+`src/training/day06/approvals.py` has the rules, `api.py` the endpoints, `schema.py` the tables. Tests in
+`tests/day06/test_approvals.py`: 49 tests, 158 cases, written from the brief by a separate agent.
+
+### By hand
+
+- `uv run uvicorn training.day03.paystub:app --port 8100`
+- `APPROVAL_SIGNING_KEY=$(openssl rand -hex 32) uv run python -m training.day06.company` prints who can log in
+- Submit: `curl -s localhost:8000/claims -H 'Authorization: Bearer asha-token' -H 'Idempotency-Key: taxi-1'
+  -H 'Content-Type: application/json' -d '{"amount_minor": 420000, "currency": "INR"}'`
+- Look: `curl -s localhost:8000/claims/<claim id> -H 'Authorization: Bearer farid-token'`
+- Approve, as farid: `POST /claims/<claim id>/approval` with `{"request_hash": "<what farid was shown>"}`
+- Pay, as anybody: `POST /claims/<claim id>/payment` with
+  `{"payee": "asha", "amount_minor": 420000, "currency": "INR", "approval": "<token>"}`
+
+### What did the approver agree to, byte by byte?
+
+`GET /claims/<claim id>` shows it in `request`. The hash is SHA-256 over `payout`, a zero byte and exactly that text, and
+`sha256sum` gives the same. The approver sends the hash back, the token carries it, and the payment is compared with it.
+
+### Four ways to fail, and what stops them
+
+| Failure | What stops it |
+| --- | --- |
+| Something else is paid than was approved | the request hash, from the screen to the payment |
+| An approval is used twice | the spend, and a unique index: one payment for each claim |
+| The facts have changed | the claim is compared again in the transaction that spends the approval |
+| Maker and checker are the same | the name comes from the login, and is compared with the claimant |
+
+### Where this differs from the handbook
+
+| Case | Handbook | Here |
+| --- | --- | --- |
+| The payee is changed after the approval | the new payee is paid | refused: the payee is in the hash |
+| The claim is edited between the screen and the click | the new amount is approved | refused: the approver sends back what they saw |
+| An approval expires unused | the claim is stuck for ever | it can be approved again |
+| A payment waits for a lock until the approval has expired | paid | refused |
+| The payment definitely failed | not said | the claim is `submitted` again and needs a new approval |
+
+### What came up on the way
+
+- **A condition in an `UPDATE` is not checked again after every wait.** If the other transaction changed the row,
+  PostgreSQL looks again. If it only locked the row, it does not. So the claim and the approval are locked first, always in
+  that order, and the clock is read afterwards.
+- **An ordinary 422 of FastAPI repeats the whole body**, and with it the token. Here it names only the field.
+- **An attack has to find planted bugs before its silence means anything.** The second version found one of five. The last
+  one notices seven of seven.
+
+### Known limits
+
+- **One person with two accounts can approve their own claim.** No code prevents that. It is decided where accounts are
+  given out.
+- PayStub answers 503, does not know the key when asked, and charges all the same a moment later: a new approval then
+  pays the claim a second time.
+- If the answer with the token is lost, the claim can be approved again only after ten minutes.
+- Whoever has the signing key can make tokens, but not approvals: the row in the database would be missing.
+
+### Tried
+
+- Four runs with two real services, 323 claims edited, approved, rejected, paid and expiring at once, and PayStub failing:
+  71 charges, each for exactly what a second person had approved. No token in a log or in the database.
+- 19 broken versions of the code: the tests caught all of them.
