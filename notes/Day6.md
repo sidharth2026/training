@@ -224,3 +224,52 @@ UPDATE claims SET state = 'paid' WHERE claim_id = '<the claim>'; COMMIT;`
 - 1,006 claims with payers and jobs that were killed at random lines, and 321 with some that were frozen and woke up later:
   no second charge.
 - 20 broken versions of the code: the tests caught all of them.
+
+## A6.5 · The approver proves who they are
+
+`src/training/day06/identity.py`. With `--proof`, the service asks for a password and a six-digit code at each approval,
+besides the login. Tests in `tests/day06/test_identity.py`: 23 tests, 41 cases, written together with the code and not by a
+separate agent.
+
+- `uv run python -m training.day06.enrol farid` asks for a password and shows the secret for an authenticator app, once
+- `uv run python -m training.day06.enrol --code` shows the current code for a secret
+- `... -m training.day06.company --proof` starts the service, and an approval then also needs `"password"` and `"code"`
+
+### How each part is kept
+
+| What | How | Why |
+| --- | --- | --- |
+| Password | Argon2id with a salt of its own, 64 MB and about 87 ms for each try | SHA-256 can be tried about 100,000 times as often |
+| Code | RFC 6238, from a secret and the time. The six examples of the RFC come out the same | works without a network |
+| Code used once | the interval of the last code is stored, in the transaction that stores the approval | of two requests with the same code, one wins |
+| Attempts | five in 15 minutes, counted before anything is checked | with the password known, a code would be guessed in about 75 minutes |
+
+### An unknown user and a wrong password look the same
+
+A naive check took 87 ms for a wrong password and nothing at all for an unknown name. Here both do the same work, with a
+stand-in hash for unknown names, and get the same answer: `APPROVER_NOT_PROVEN`. The reason is in the log.
+
+### What came up on the way
+
+- **An error of the database quotes the whole row**, and with it the secret for the codes. Only the kind of error and its
+  first line are passed on.
+- **A password with half a character ended in an exception that contained the password.** It now counts as wrong.
+- **"é" can be typed in two ways** (A5.1). Both are the same password.
+- **`\d` also accepts Arabic digits.** The code is `[0-9]{6}`.
+- **Sixteen logins at once took 822 MB.** Only four passwords are checked at a time.
+- **A refused approval does not use up the code**, because both are in one transaction.
+
+### Known limits
+
+- The secret for the codes is stored as it is, because the server has to compute them. Whoever reads the database can make
+  codes, but still needs the password. In production it would be encrypted with a key from outside the database.
+- A code does not say what it is for. Whoever tricks an approver into telling a code can use it for another claim within 90
+  seconds. The approver has to look at the claim, and not only at the phone.
+- Whoever has the login of an approver can block them for 15 minutes with five wrong tries.
+- One person with two accounts can still approve their own claim.
+
+### Tried
+
+- 20 broken versions of the code. Three got through at first: a code that two requests checked before either of them used
+  it, used codes that did not count as attempts, and a letter behind the code. All have a test now.
+- The real service, with wrong proofs and a database that refuses: no password, secret or code in its log.

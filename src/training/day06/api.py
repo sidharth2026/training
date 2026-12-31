@@ -1,4 +1,4 @@
-"""A6.3 and A6.4 · Submit a claim, look at it, approve it, pay it."""
+"""A6.3 to A6.5 · Submit a claim, look at it, approve it, pay it."""
 
 import time
 from collections.abc import Callable, Mapping
@@ -9,7 +9,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from training.day03.api import ClientId, IdempotencyKey, bookshop_api
 from training.day03.payments import Payments
@@ -25,6 +25,7 @@ from training.day06.approvals import (
     find_claim,
     submit,
 )
+from training.day06.identity import Approvers, NotProven
 from training.day06.tokens import TokenInvalid, TokenSigner, verify
 
 ISSUER: Final = "approvals"
@@ -37,6 +38,7 @@ REFUSALS: Final[Mapping[str, tuple[int, str]]] = {
     "IDEMPOTENCY_KEY_REUSED": (422, "same key, different claim"),
     "CLAIM_NOT_FOUND": (404, "no such claim"),
     "APPROVER_IS_CLAIMANT": (403, "somebody else has to approve this claim"),
+    "APPROVER_NOT_PROVEN": (403, "the password or the code is not right"),
     "ABOVE_LIMIT": (403, "the amount is above what you may approve"),
     "CLAIM_NOT_AWAITING_APPROVAL": (409, "this claim is not waiting for an approval"),
     "CLAIM_CHANGED": (409, "the claim is not what you were shown; look at it again"),
@@ -60,6 +62,8 @@ class NewClaim(Body):
 
 class NewApproval(Body):
     request_hash: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    password: SecretStr = SecretStr("")
+    code: SecretStr = SecretStr("")
 
 
 class NewPayment(Body):
@@ -77,6 +81,7 @@ def create_app(
     keys: Mapping[str, Ed25519PublicKey],
     paystub: httpx.Client,
     *,
+    approvers: Approvers | None = None,
     ttl: timedelta = timedelta(minutes=10),
     now: Callable[[], datetime] = utc_now,
     clock: Callable[[], float] = time.monotonic,
@@ -106,7 +111,15 @@ def create_app(
     def post_approval(claim_id: str, approver: ClientId, seen: NewApproval) -> dict[str, Any]:
         limit_minor = limits.get(approver, 0)
         with desk.connect() as conn:
-            given = approve(conn, claim_id, approver, limit_minor, seen.request_hash, ttl)
+            try:
+                proof = None
+                if approvers is not None:
+                    proof = approvers.prove(conn, approver, seen.password, seen.code, now())
+                given = approve(
+                    conn, claim_id, approver, limit_minor, seen.request_hash, ttl, proof
+                )
+            except NotProven:
+                raise Refused("APPROVER_NOT_PROVEN") from None
         token = signer.sign(
             {
                 "iss": ISSUER,

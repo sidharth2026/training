@@ -1,4 +1,4 @@
-"""A6.3 and A6.4 · One person asks, another agrees to exactly that, and money moves once."""
+"""A6.3 to A6.5 · One person asks, another agrees to exactly that, and money moves once."""
 
 import hashlib
 import logging
@@ -25,6 +25,7 @@ from training.day03.payments import (
     look_up_charge,
 )
 from training.day05.canonical import JsonValue, canonical_json
+from training.day06.identity import Proof, use_code
 
 log = logging.getLogger(__name__)
 
@@ -198,6 +199,7 @@ def approve(
     limit_minor: int,
     hash_shown: str,
     ttl: timedelta,
+    proof: Proof | None = None,
 ) -> Approval:
     def work(conn: Conn) -> Approval:
         claim = _claim(conn, LOCK_CLAIM, claim_id)
@@ -212,6 +214,8 @@ def approve(
         request_hash = claim.request.hash
         if request_hash.hex() != hash_shown:
             raise Refused("CLAIM_CHANGED")
+        if proof is not None:
+            use_code(conn, proof)
         approval_id = f"apr-{secrets.token_hex(16)}"
         added = conn.execute(
             ADD_APPROVAL, (approval_id, claim_id, request_hash, approver, ttl)

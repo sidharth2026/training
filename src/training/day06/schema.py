@@ -1,4 +1,4 @@
-"""A6.3 · The tables behind claims and approvals."""
+"""A6.3 and A6.5 · The tables behind claims, approvals and approvers."""
 
 from training.day02.transactions import Conn
 
@@ -42,7 +42,18 @@ CREATE UNIQUE INDEX one_payment_for_each_claim ON approvals (claim_id)
     WHERE spent_at IS NOT NULL AND outcome IS DISTINCT FROM 'not_paid'
 """
 
+APPROVERS = """
+CREATE TABLE IF NOT EXISTS approvers (
+    name           text   PRIMARY KEY,
+    password_hash  text   NOT NULL,
+    totp_secret    bytea  NOT NULL,
+    last_interval  bigint NOT NULL DEFAULT 0,
+    attempts       int    NOT NULL DEFAULT 0,
+    counting_since timestamptz NOT NULL DEFAULT '-infinity'
+)
+"""
+
 
 def create_tables(conn: Conn) -> None:
-    for statement in (CLAIMS, APPROVALS, ONE_PAYMENT_FOR_EACH_CLAIM):
+    for statement in (CLAIMS, APPROVALS, ONE_PAYMENT_FOR_EACH_CLAIM, APPROVERS):
         conn.execute(statement)
