@@ -18,12 +18,13 @@ from training.day05.anchors import (
     Checked,
     anchor_all,
     anchors_in,
+    as_text,
     check_all,
-    in_utc,
     public_keys_from_environment,
     read_witness,
     signer_from_environment,
     utc_now,
+    with_an_end,
     write_witness,
 )
 from training.day05.canonical import normalise_text
@@ -31,7 +32,7 @@ from training.day05.export import CannotExport, export_to_file
 from training.day05.locked_store import LockedStore, store_from_environment
 from training.day05.register import ChainBroken, append, verify_all
 from training.day05.schema import allow_anchoring, allow_writing, create_tables
-from training.day05.trusted_keys import OVERLAP, TrustedKey, counts_at
+from training.day05.trusted_keys import OVERLAP, TrustedKey
 
 WRITER = "register_writer"
 ANCHORER = "register_anchorer"
@@ -78,18 +79,12 @@ def new_key() -> int:
 
 def rotate_key() -> int:
     now = utc_now()
-    listed = []
-    for key in public_keys_from_environment().values():
-        first = key.valid_from if isinstance(key, TrustedKey) else None
-        last = key.valid_until if isinstance(key, TrustedKey) else None
-        if counts_at(key, now):
-            last = min(last or now + OVERLAP, now + OVERLAP)
-        period = f"{in_utc(first) if first else ''}/{in_utc(last) if last else ''}"
-        listed.append(f"{key.public_bytes_raw().hex()}@{period}")
+    keys = public_keys_from_environment().values()
     new = Ed25519PrivateKey.generate()
-    listed.append(f"{new.public_key().public_bytes_raw().hex()}@{in_utc(now)}/")
+    listed = [*(with_an_end(key, now, now + OVERLAP) for key in keys)]
+    listed.append(TrustedKey(new.public_key(), now))
     print(f"export {PRIVATE_KEY}={new.private_bytes_raw().hex()}")
-    print(f"export {PUBLIC_KEYS}={','.join(listed)}")
+    print(f"export {PUBLIC_KEYS}={','.join(as_text(key) for key in listed)}")
     return 0
 
 

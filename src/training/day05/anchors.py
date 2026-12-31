@@ -134,18 +134,37 @@ def signer_from_environment() -> Signer:
 
 
 def public_keys_from_environment() -> dict[str, PublicKey]:
-    if not _environment_matches(PUBLIC_KEYS, _KEYS):
-        raise ValueError(f"{PUBLIC_KEYS} must be set to keys of 64 hex digits, with commas between")
+    return public_keys_in(PUBLIC_KEYS)
+
+
+def public_keys_in(variable: str) -> dict[str, PublicKey]:
+    if not _environment_matches(variable, _KEYS):
+        raise ValueError(f"{variable} must be set to keys of 64 hex digits, with commas between")
     keys: dict[str, PublicKey] = {}
-    for text in os.environ[PUBLIC_KEYS].split(","):
+    for text in os.environ[variable].split(","):
         digits, _, period = text.partition("@")
         public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(digits))
         if _accepts_what_nobody_signed(public_key):
-            raise ValueError(f"{PUBLIC_KEYS} has a key that accepts signatures nobody made")
-        key = _with_period(public_key, period) if period else public_key
+            raise ValueError(f"{variable} has a key that accepts signatures nobody made")
+        key = _with_period(public_key, period, variable) if period else public_key
         if keys.setdefault(key_id_of(public_key), key) != key:
-            raise ValueError(f"{PUBLIC_KEYS} has a key with two different periods")
+            raise ValueError(f"{variable} has a key with two different periods")
     return keys
+
+
+def as_text(key: PublicKey) -> str:
+    if isinstance(key, Ed25519PublicKey):
+        return key.public_bytes_raw().hex()
+    first, last = (in_utc(end) if end else "" for end in (key.valid_from, key.valid_until))
+    return f"{key.public_bytes_raw().hex()}@{first}/{last}"
+
+
+def with_an_end(key: PublicKey, now: datetime, end: datetime) -> PublicKey:
+    if not counts_at(key, now):
+        return key
+    if isinstance(key, Ed25519PublicKey):
+        return TrustedKey(key, None, end)
+    return TrustedKey(key.public_key, key.valid_from, min(key.valid_until or end, end))
 
 
 def anchors_in(conn: Conn) -> list[Anchor]:
@@ -290,7 +309,7 @@ def _is_retired(
     return bool(signed_by) and not any(counts_at(key, clock()) for key in signed_by)
 
 
-def _with_period(public_key: Ed25519PublicKey, period: str) -> TrustedKey:
+def _with_period(public_key: Ed25519PublicKey, period: str, variable: str) -> TrustedKey:
     first, _, last = period.partition("/")
     try:
         return TrustedKey(
@@ -299,7 +318,7 @@ def _with_period(public_key: Ed25519PublicKey, period: str) -> TrustedKey:
             read_time(last) if last else None,
         )
     except ValueError as error:
-        raise ValueError(f"{PUBLIC_KEYS} has a period that cannot be: {error}") from None
+        raise ValueError(f"{variable} has a period that cannot be: {error}") from None
 
 
 def _store(conn: Conn, anchor: Anchor) -> None:

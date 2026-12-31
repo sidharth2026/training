@@ -1,12 +1,12 @@
-"""A6.3 to A6.5 · Submit a claim, look at it, approve it, pay it."""
+"""A6.3 to A6.6 · Submit a claim, look at it, approve it, pay it."""
 
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from math import ceil
 from typing import Annotated, Any, Final, Literal
 
 import httpx
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -15,6 +15,7 @@ from training.day03.api import ClientId, IdempotencyKey, bookshop_api
 from training.day03.payments import Payments
 from training.day05.anchors import in_utc, utc_now
 from training.day05.canonical import MAX_INTEGER, NotCanonicalisable, canonical_json
+from training.day05.trusted_keys import PublicKeys, counts_at
 from training.day06.approvals import (
     Claim,
     PayDesk,
@@ -42,6 +43,7 @@ REFUSALS: Final[Mapping[str, tuple[int, str]]] = {
     "ABOVE_LIMIT": (403, "the amount is above what you may approve"),
     "CLAIM_NOT_AWAITING_APPROVAL": (409, "this claim is not waiting for an approval"),
     "CLAIM_CHANGED": (409, "the claim is not what you were shown; look at it again"),
+    "SIGNING_KEY_RETIRED": (503, "nothing can be approved until the service has its new key"),
     "TOKEN_INVALID": (403, "the approval is not valid"),
     "REQUEST_DOES_NOT_MATCH_APPROVAL": (403, "this is not the payment that was approved"),
     "APPROVAL_SPENT_EXPIRED_OR_UNKNOWN": (409, "the approval cannot be used any more"),
@@ -78,7 +80,7 @@ def create_app(
     clients: Mapping[str, str],
     limits: Mapping[str, int],
     signer: TokenSigner,
-    keys: Mapping[str, Ed25519PublicKey],
+    keys: PublicKeys,
     paystub: httpx.Client,
     *,
     approvers: Approvers | None = None,
@@ -109,6 +111,8 @@ def create_app(
 
     @app.post("/claims/{claim_id}/approval", status_code=201)
     def post_approval(claim_id: str, approver: ClientId, seen: NewApproval) -> dict[str, Any]:
+        if signer.kid not in keys or not counts_at(keys[signer.kid], now()):
+            raise Refused("SIGNING_KEY_RETIRED")
         limit_minor = limits.get(approver, 0)
         with desk.connect() as conn:
             try:
@@ -140,7 +144,14 @@ def create_app(
     @app.post("/claims/{claim_id}/payment")
     def post_payment(claim_id: str, executor: ClientId, wanted: NewPayment) -> JSONResponse:
         try:
-            proof = verify(wanted.approval, keys, issuer=ISSUER, audience=AUDIENCE, now=now())
+            proof = verify(
+                wanted.approval,
+                keys,
+                issuer=ISSUER,
+                audience=AUDIENCE,
+                now=now(),
+                life=ttl,
+            )
         except TokenInvalid:
             raise Refused("TOKEN_INVALID") from None
         request = PayoutRequest(claim_id, wanted.payee, wanted.amount_minor, wanted.currency)
@@ -181,7 +192,7 @@ def _check_settings(
     clients: Mapping[str, str],
     limits: Mapping[str, int],
     signer: TokenSigner,
-    keys: Mapping[str, Ed25519PublicKey],
+    keys: PublicKeys,
     ttl: timedelta,
 ) -> None:
     if not SHORTEST_TTL <= ttl <= LONGEST_TTL:
@@ -196,10 +207,16 @@ def _check_settings(
         except NotCanonicalisable as error:
             raise ValueError(f"a name has no canonical form: {error}") from None
     at = utc_now()
-    probe = signer.sign(
-        {"iss": ISSUER, "aud": AUDIENCE, "jti": "probe", "exp": int(at.timestamp()) + 60}
-    )
+    expires = ceil((at + ttl).timestamp())
+    probe = signer.sign({"iss": ISSUER, "aud": AUDIENCE, "jti": "probe", "exp": expires})
     try:
-        verify(probe, keys, issuer=ISSUER, audience=AUDIENCE, now=at)
+        verify(
+            probe,
+            keys,
+            issuer=ISSUER,
+            audience=AUDIENCE,
+            now=at,
+            life=ttl,
+        )
     except TokenInvalid:
         raise ValueError("the keys do not verify what the signer signs") from None

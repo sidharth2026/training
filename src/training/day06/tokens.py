@@ -1,4 +1,4 @@
-"""A6.1 · Signed tokens: made by hand, and trusted only after every check."""
+"""A6.1 and A6.6 · Signed tokens: made by hand, and trusted only after every check."""
 
 import base64
 import json
@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from training.day05.canonical import JsonValue, canonical_json
+from training.day05.trusted_keys import PublicKey, PublicKeys, TrustedKey
 
 LONGEST_TOKEN: Final = 8192
 LEEWAY: Final = timedelta(seconds=30)
@@ -65,12 +66,13 @@ class TokenSigner:
 
 def verify(
     token: str,
-    keys: Mapping[str, Ed25519PublicKey],
+    keys: PublicKeys,
     *,
     issuer: str,
     audience: str,
     now: datetime,
     leeway: timedelta = LEEWAY,
+    life: timedelta | None = None,
 ) -> dict[str, JsonValue]:
     if now.utcoffset() is None:
         raise ValueError("the time needs a zone")
@@ -78,7 +80,9 @@ def verify(
         raise ValueError("the leeway must not be negative")
     if not issuer or not audience:
         raise ValueError("the issuer and the audience must not be empty")
-    claims = _checked_claims(token, keys, issuer, audience, now, leeway)
+    if life is None and any(isinstance(key, TrustedKey) for key in keys.values()):
+        raise ValueError("a key with a period needs to know how long a token lives")
+    claims = _checked_claims(token, keys, issuer, audience, now, leeway, life)
     del token
     if claims is None:
         raise TokenInvalid
@@ -87,23 +91,26 @@ def verify(
 
 def _checked_claims(
     token: str,
-    keys: Mapping[str, Ed25519PublicKey],
+    keys: PublicKeys,
     issuer: str,
     audience: str,
     now: datetime,
     leeway: timedelta,
+    life: timedelta | None,
 ) -> dict[str, JsonValue] | None:
     try:
-        payload = _signed_payload(token, keys)
+        payload, key = _signed_payload(token, keys)
         claims = _json_object(payload, "payload is not a JSON object")
         _check_claims(claims, issuer, audience, now, leeway)
+        if life is not None:
+            _check_period(claims, key, life)
     except _Refused as refusal:
         _log.warning("token refused: %s", str(refusal))
         return None
     return claims
 
 
-def _signed_payload(token: str, keys: Mapping[str, Ed25519PublicKey]) -> bytes:
+def _signed_payload(token: str, keys: PublicKeys) -> tuple[bytes, PublicKey]:
     if len(token) > LONGEST_TOKEN:
         raise _Refused("too long")
     segments = token.split(".")
@@ -117,13 +124,14 @@ def _signed_payload(token: str, keys: Mapping[str, Ed25519PublicKey]) -> bytes:
     key = keys.get(kid) if type(kid) is str else None
     if key is None:
         raise _Refused("unknown key id")
-    if header.get("alg") != _algorithm_of(key):
+    public_key = key.public_key if isinstance(key, TrustedKey) else key
+    if header.get("alg") != _algorithm_of(public_key):
         raise _Refused("unexpected algorithm")
     try:
-        key.verify(signature, f"{segments[0]}.{segments[1]}".encode("ascii"))
+        public_key.verify(signature, f"{segments[0]}.{segments[1]}".encode("ascii"))
     except InvalidSignature:
         raise _Refused("signature does not verify") from None
-    return payload
+    return payload, key
 
 
 def _check_claims(
@@ -135,7 +143,7 @@ def _check_claims(
         raise _Refused("another audience")
     if not _is_text(claims.get("jti")) or type(claims.get("sub", "")) is not str:
         raise _Refused("malformed claim")
-    at, tolerated = (now - EPOCH) // MICROSECOND, leeway // MICROSECOND
+    at, tolerated = _microseconds(now), leeway // MICROSECOND
     expires = claims.get("exp")
     if type(expires) is not int or at - tolerated >= expires * SECOND:
         raise _Refused("expired or without expiry")
@@ -143,6 +151,21 @@ def _check_claims(
         begins = claims[name]
         if type(begins) is not int or begins * SECOND > at + tolerated:
             raise _Refused("not valid yet")
+
+
+def _check_period(claims: dict[str, JsonValue], key: PublicKey, life: timedelta) -> None:
+    expires = claims["exp"]
+    if isinstance(key, Ed25519PublicKey) or type(expires) is not int:
+        return
+    signed = expires * SECOND - life // MICROSECOND
+    has_begun = key.valid_from is None or signed >= _microseconds(key.valid_from)
+    has_ended = key.valid_until is not None and signed >= _microseconds(key.valid_until) + SECOND
+    if has_ended or not has_begun:
+        raise _Refused("signed outside the period of its key")
+
+
+def _microseconds(at: datetime) -> int:
+    return (at - EPOCH) // MICROSECOND
 
 
 def _malformed_claim(claims: Mapping[str, JsonValue]) -> str | None:

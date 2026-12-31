@@ -273,3 +273,57 @@ stand-in hash for unknown names, and get the same answer: `APPROVER_NOT_PROVEN`.
 - 20 broken versions of the code. Three got through at first: a code that two requests checked before either of them used
   it, used codes that did not count as attempts, and a letter behind the code. All have a test now.
 - The real service, with wrong proofs and a database that refuses: no password, secret or code in its log.
+
+## A6.6 · Changing the key
+
+A public key can have a period, in the format of A5.6: `APPROVAL_PUBLIC_KEYS=<old key>@/<its end>,<new key>@<its begin>/`.
+Without that variable, only the key that signs is trusted. Tests in `tests/day06/test_key_change.py`: 19 tests, 29 cases,
+written together with the code and not by a separate agent.
+
+### How to change it
+
+1. `eval "$(uv run python -m training.day06.keys)"` makes a new key, keeps the old public key and gives it an end in five
+   minutes, the time to restart the service.
+2. Restart the service with these variables. It signs with the new key, and approvals from before are still paid.
+3. After 15 minutes, the old public key can go: its last token has expired.
+
+### When do you remove a key at once?
+
+**When it has leaked**, or when nobody can say who had it. `... -m training.day06.keys --leaked` does not list the present
+key any more. All approvals that are not paid yet are refused from the restart on, and have to be given again after they
+expire. That is extra work for the approvers, but a stolen key would otherwise count until its end and ten minutes more.
+
+For an ordinary change you do not: approvers would have to do their work twice for no reason.
+
+A leaked key alone does not move money: a token also needs its row in `approvals`.
+
+### A retired key, and why this is stronger than A5.6
+
+| Rule | A job that was forgotten signs later | A thief signs a month later and writes an earlier date |
+| --- | --- | --- |
+| "Signed before the end", by a time in the token | refused | **accepted** |
+| "Expires at most ten minutes after the end" (used here) | refused | refused |
+
+The time of signing is what the signer claims. The expiry cannot be used to lie: whoever writes an earlier one only gets a
+token that ends sooner. This works because tokens live for ten minutes. The anchors of A5.3 have to count for years, so there
+only a copy in another place helps.
+
+### What came up on the way
+
+- **A service whose key has ended would go on approving**, with tokens that it refuses itself. It now answers 503, before
+  anything is stored, and does not start with such a key.
+- **The expiry is rounded up to a whole second.** Without room for that, a token from the last moment of the old key would
+  have been refused.
+- **The new key begins one minute earlier than it is made**, because the clock of the database may be behind.
+
+### Known limits
+
+- Until ten minutes after its end, a thief with the retired key can make tokens that expire within that time. Removing the
+  key ends that at once.
+- Every process that checks tokens has to get the new list. Here that is one service.
+
+### Tried
+
+- 17 broken versions. Two got through at first: a clock of the database that is behind, and an old key that ends sooner
+  anyway. Both have a test now.
+- By hand: a claim that was approved before the change was paid after it, and one with a leaked key was refused.
