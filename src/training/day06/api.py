@@ -1,4 +1,4 @@
-"""A6.3 · Submit a claim, look at it, approve it, pay it."""
+"""A6.3 and A6.4 · Submit a claim, look at it, approve it, pay it."""
 
 import time
 from collections.abc import Callable, Mapping
@@ -17,10 +17,10 @@ from training.day05.anchors import in_utc, utc_now
 from training.day05.canonical import MAX_INTEGER, NotCanonicalisable, canonical_json
 from training.day06.approvals import (
     Claim,
-    ClaimState,
     PayDesk,
     PayoutRequest,
     Refused,
+    Result,
     approve,
     find_claim,
     submit,
@@ -46,7 +46,7 @@ REFUSALS: Final[Mapping[str, tuple[int, str]]] = {
     "CLAIM_CHANGED_SINCE_APPROVAL": (409, "the claim has changed since it was approved"),
 }
 
-STATUS_CODES: Final[Mapping[ClaimState, int]] = {"paid": 200, "submitted": 402, "paying": 202}
+STATUS_CODES: Final[Mapping[Result | None, int]] = {"paid": 200, "not_paid": 402, None: 202}
 
 
 class Body(BaseModel):
@@ -83,7 +83,7 @@ def create_app(
     sleep: Callable[[float], None] = time.sleep,
 ) -> FastAPI:
     _check_settings(clients, limits, signer, keys, ttl)
-    desk = PayDesk(dsn, Payments(paystub, clock=clock, sleep=sleep))
+    desk = PayDesk(dsn, paystub, Payments(paystub, clock=clock, sleep=sleep))
     app = bookshop_api(clients)
     app.title = "Expense claims"
 
@@ -140,7 +140,7 @@ def create_app(
             "state": payout.state,
             "charge_id": payout.charge_id,
         }
-        return JSONResponse(body, STATUS_CODES[payout.state])
+        return JSONResponse(body, STATUS_CODES[payout.outcome])
 
     return app
 

@@ -1,4 +1,4 @@
-"""A6.3 · One person asks, another agrees to exactly that, and money moves once."""
+"""A6.3 and A6.4 · One person asks, another agrees to exactly that, and money moves once."""
 
 import hashlib
 import logging
@@ -7,16 +7,31 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal
 
+import httpx
 import psycopg
+from pydantic import ValidationError
 
 from training.day02.transactions import Conn, run_with_retry
 from training.day03.errors import without_data
-from training.day03.payments import NotPaid, Paid, Payments, Unknown
+from training.day03.payments import (
+    Charge,
+    NotPaid,
+    Outcome,
+    Paid,
+    Payments,
+    Reply,
+    Unknown,
+    describe,
+    look_up_charge,
+)
 from training.day05.canonical import JsonValue, canonical_json
 
 log = logging.getLogger(__name__)
 
 type ClaimState = Literal["submitted", "approved", "paying", "paid", "rejected"]
+type Result = Literal["paid", "not_paid"]
+
+NO_SUCH_CHARGE: Final = {"detail": "no charge with that key"}
 
 ADD_CLAIM: Final = """
 INSERT INTO claims (claim_id, claimant, request_key, amount_minor, currency, state)
@@ -67,6 +82,16 @@ UPDATE claims SET state = 'paying'
  WHERE claim_id = %s AND state = 'approved'
    AND claimant = %s AND amount_minor = %s AND currency = %s
 RETURNING claim_id
+"""
+
+LOCK_OUTCOME: Final = """
+SELECT outcome, charge_id FROM approvals WHERE approval_id = %s AND claim_id = %s FOR UPDATE
+"""
+
+FIND_FAILED: Final = """
+SELECT approval_id FROM approvals
+ WHERE claim_id = %s AND approval_id <> %s AND outcome = 'not_paid'
+ ORDER BY spent_at, approval_id
 """
 
 RECORD_OUTCOME: Final = """
@@ -139,8 +164,10 @@ class Approval:
 @dataclass(frozen=True, slots=True)
 class Payout:
     approval_id: str
+    outcome: Result | None
     state: ClaimState
     charge_id: str | None = None
+    is_news: bool = False
 
 
 def submit(conn: Conn, claimant: str, request_key: str, amount_minor: int, currency: str) -> Claim:
@@ -214,17 +241,27 @@ def begin_payout(conn: Conn, approval_id: str, request: PayoutRequest, executor:
     run_with_retry(conn, work, isolation="READ COMMITTED")
 
 
-def record_outcome(conn: Conn, claim_id: str, approval_id: str, outcome: Paid | NotPaid) -> Payout:
-    match outcome:
-        case Paid(charge_id):
-            payout = Payout(approval_id, "paid", charge_id)
-        case NotPaid():
-            payout = Payout(approval_id, "submitted")
-
+def record_outcome(conn: Conn, claim_id: str, approval_id: str, outcome: Outcome) -> Payout:
     def work(conn: Conn) -> Payout:
-        conn.execute(LOCK_CLAIM, (claim_id,))
-        name = "not_paid" if payout.charge_id is None else "paid"
-        recorded = conn.execute(RECORD_OUTCOME, (name, payout.charge_id, approval_id, claim_id))
+        claim = _claim(conn, LOCK_CLAIM, claim_id)
+        on_record = conn.execute(LOCK_OUTCOME, (approval_id, claim_id)).fetchone()
+        if claim is None or on_record is None:
+            raise LookupError("the approval is gone")
+        result, charge_id = on_record
+        if result is not None:
+            if isinstance(outcome, Paid) and outcome.charge_id != charge_id:
+                raise LookupError("another outcome is on record")
+            return Payout(approval_id, result, claim.state, charge_id)
+        match outcome:
+            case Unknown():
+                return Payout(approval_id, None, claim.state)
+            case Paid(charge_id):
+                payout = Payout(approval_id, "paid", "paid", charge_id, is_news=True)
+            case NotPaid():
+                payout = Payout(approval_id, "not_paid", "submitted", is_news=True)
+        recorded = conn.execute(
+            RECORD_OUTCOME, (payout.outcome, payout.charge_id, approval_id, claim_id)
+        )
         finished = conn.execute(FINISH_PAYING, (payout.state, claim_id))
         if recorded.fetchone() is None or finished.fetchone() is None:
             raise LookupError("the claim is no longer being paid with this approval")
@@ -240,9 +277,60 @@ def reject(conn: Conn, claim_id: str) -> bool:
     return run_with_retry(conn, work, isolation="READ COMMITTED")
 
 
+def find_failed(conn: Conn, claim_id: str, approval_id: str) -> list[str]:
+    return [found for (found,) in conn.execute(FIND_FAILED, (claim_id, approval_id))]
+
+
+def has_late_charges(paystub: httpx.Client, approval_id: str, failed: list[str]) -> bool:
+    replies = {earlier: look_up_charge(paystub, earlier) for earlier in failed}
+    charges = {earlier: charge_in(reply) for earlier, reply in replies.items()}
+    unclear = [
+        earlier
+        for earlier, reply in replies.items()
+        if charges[earlier] is None and not has_no_such_charge(reply)
+    ]
+    for earlier, charge in charges.items():
+        if charge is not None:
+            log.error(
+                "approval %s is not paid: PayStub has charge %s for approval %s,"
+                " which is on record as not paid; a person has to look",
+                approval_id,
+                charge.charge_id,
+                earlier,
+            )
+    has_charges = any(charge is not None for charge in charges.values())
+    for earlier in [] if has_charges else unclear:
+        log.warning(
+            "approval %s is not paid yet: asked about approval %s, PayStub answered %s",
+            approval_id,
+            earlier,
+            describe(replies[earlier]),
+        )
+    return has_charges or bool(unclear)
+
+
+def has_no_such_charge(reply: Reply) -> bool:
+    if isinstance(reply, httpx.RequestError) or reply.status_code != 404:
+        return False
+    try:
+        return bool(reply.json() == NO_SUCH_CHARGE)
+    except ValueError:
+        return False
+
+
+def charge_in(reply: Reply) -> Charge | None:
+    if isinstance(reply, httpx.RequestError) or reply.status_code != 200:
+        return None
+    try:
+        return Charge.model_validate_json(reply.content)
+    except ValidationError:
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class PayDesk:
     dsn: str
+    paystub: httpx.Client
     payments: Payments
 
     def connect(self) -> Conn:
@@ -253,17 +341,14 @@ class PayDesk:
             begin_payout(conn, approval_id, request, executor)
         charge_id = None
         try:
-            outcome = self.payments.pay(approval_id, request.amount_minor)
-            if isinstance(outcome, Unknown):
-                log.warning(
-                    "the payment of approval %s has no known outcome: %s",
-                    approval_id,
-                    outcome.reason,
-                )
-                return Payout(approval_id, "paying")
+            with self.connect() as conn:
+                failed = find_failed(conn, request.claim_id, approval_id)
+            outcome: Outcome = Unknown("an earlier payment of this claim is in doubt")
+            if not has_late_charges(self.paystub, approval_id, failed):
+                outcome = self.payments.pay(approval_id, request.amount_minor)
             charge_id = outcome.charge_id if isinstance(outcome, Paid) else None
             with self.connect() as conn:
-                return record_outcome(conn, request.claim_id, approval_id, outcome)
+                payout = record_outcome(conn, request.claim_id, approval_id, outcome)
         except Exception as error:
             log.error(
                 "the payment of approval %s is not recorded, its charge is %s: %s",
@@ -272,6 +357,11 @@ class PayDesk:
                 without_data(error),
             )
             raise
+        if payout.outcome is None and isinstance(outcome, Unknown):
+            log.warning(
+                "the payment of approval %s has no known outcome: %s", approval_id, outcome.reason
+            )
+        return payout
 
 
 def _claim(conn: Conn, query: str, claim_id: str) -> Claim | None:

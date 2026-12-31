@@ -161,3 +161,66 @@ the database, in A6.3.
 - Four runs with two real services, 323 claims edited, approved, rejected, paid and expiring at once, and PayStub failing:
   71 charges, each for exactly what a second person had approved. No token in a log or in the database.
 - 19 broken versions of the code: the tests caught all of them.
+
+## A6.4 · Dying in the middle
+
+`src/training/day06/settler.py` finishes payments that were cut off. Tests in `tests/day06/test_settler.py`: 38 tests, 141
+cases, written from the brief by a separate agent.
+
+### Spend first, or act first?
+
+| Order | The process dies | Result |
+| --- | --- | --- |
+| Pay, then spend | between the two | The money has moved and the approval is still valid. A retry pays a second time |
+| Spend, then pay | between the two | The approval is spent and no money has moved. The claim is stuck in `paying` until the job pays it, with the same key |
+| Spend, then pay | after paying, before recording | The money has moved and nobody has written it down. The claim is stuck in `paying` until the job asks PayStub about the approval id and finds the charge |
+
+In the last two rows the database looks the same. Only PayStub can tell them apart.
+
+### What the job does
+
+For each payment that has been open for more than 60 seconds, it asks PayStub about the approval id.
+
+- There is a charge: it is recorded, and the claim is `paid`.
+- PayStub's own "no charge with that key": it **pays with the same key**. It never concludes that the payment has failed.
+- Anything else: the payment stays open for the next run.
+
+### By hand
+
+- `uv run python -m training.day06.settler` does one run. It says 0 for payments younger than 60 seconds;
+  `--after 0` takes them all, `--open-longer-than 0` only lists them. `watch -n 5` repeats it
+- Kill it after paying: switch PayStub to slow with `curl localhost:8100/faults -H 'Content-Type: application/json'
+  -d '{"mode": "slow"}'`, send a payment, and `kill -9` the service within two seconds
+
+### Why "no charge" does not mean "not paid"
+
+Tried with a payer that was frozen just before it paid. A repair that recorded "not paid" let the claim be approved and paid
+again. Then the frozen one woke up and paid too: two charges for one claim. With the same key there is one charge, whoever is
+first.
+
+### When a person has to look
+
+If PayStub has a charge for an approval that is on record as `not_paid`, nothing more is paid for this claim, nothing is
+changed, and the log has an error with both approval ids and the charge id. The first design repaired this by itself, and in
+one order of events asked for the refund of a charge that later became the payment. By hand, in this order, because a claim
+can have only one approval that is open or paid:
+
+`BEGIN; UPDATE approvals SET outcome = 'not_paid', settled_at = now() WHERE approval_id = '<the new one>';
+UPDATE approvals SET outcome = 'paid', charge_id = '<the charge>', settled_at = now() WHERE approval_id = '<the old one>';
+UPDATE claims SET state = 'paid' WHERE claim_id = '<the claim>'; COMMIT;`
+
+### Known limits
+
+- A payer that is frozen for more than a minute, while PayStub refuses the job, and wakes up after the claim was paid with a
+  new approval: a second charge. It is logged and not prevented.
+- PayStub forgets its charges when it restarts. A payment that was charged but not recorded is then charged again. A real
+  provider keeps them, but may forget the key after a day or so.
+- Only one job runs at a time. If it is frozen, nothing is settled until somebody ends it.
+
+### Tried
+
+- The payer and the job, killed at each of their lines in turn: 984 kills, and each claim was paid with one charge after the
+  next run.
+- 1,006 claims with payers and jobs that were killed at random lines, and 321 with some that were frozen and woke up later:
+  no second charge.
+- 20 broken versions of the code: the tests caught all of them.
